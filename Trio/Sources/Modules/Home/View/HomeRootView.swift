@@ -461,7 +461,7 @@ extension Home {
                 .padding(.horizontal, 24)
                 .contentShape(Rectangle())
                 .onTapGesture {
-                    state.showModal(for: .treatmentView)
+                    state.showModal(for: .treatmentView())
                 }
                 .onLongPressGesture(minimumDuration: 0.5) {
                     guard state.enableQuickPickTreatments else { return }
@@ -480,7 +480,7 @@ extension Home {
                 .accessibilityAddTraits(.isButton)
                 // the tap/long-press gestures are invisible to VoiceOver; expose both
                 .accessibilityAction {
-                    state.showModal(for: .treatmentView)
+                    state.showModal(for: .treatmentView())
                 }
                 .accessibilityAction(named: Text("Quick Pick Treatments")) {
                     guard state.enableQuickPickTreatments else { return }

@@ -15,7 +15,9 @@ enum Screen: Identifiable, Hashable {
     case isfEditor
     case crEditor
     case targetsEditor
-    case treatmentView
+    /// The treatments sheet. `prefillCarbs` carries the grams proposed by a
+    /// `carbs?value=` deep link from the KH app; nil for a normally opened sheet.
+    case treatmentView(prefillCarbs: Decimal? = nil)
     case history
     case cgm
     case healthkit
@@ -93,8 +95,8 @@ extension Screen {
             CarbRatioEditor.RootView(resolver: resolver)
         case .targetsEditor:
             TargetsEditor.RootView(resolver: resolver)
-        case .treatmentView:
-            Treatments.RootView(resolver: resolver)
+        case let .treatmentView(prefillCarbs):
+            Treatments.RootView(resolver: resolver, prefillCarbs: prefillCarbs)
         case .history:
             History.RootView(resolver: resolver)
         case .cgm:

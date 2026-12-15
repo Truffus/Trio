@@ -17,6 +17,10 @@ extension Treatments {
 
         let resolver: Resolver
 
+        /// Carb grams proposed by a `carbs?value=` prefill URL from the KH app; nil for
+        /// a normally opened sheet. Applied once when the sheet appears.
+        var prefillCarbs: Decimal? = nil
+
         @State var state = StateModel()
 
         @State private var showPresetSheet = false
@@ -357,6 +361,12 @@ extension Treatments {
                                 carbsTextField()
                                     .id(FocusedField.carbs)
 
+                                if state.showsPrefillHint {
+                                    Text(verbatim: "Vorgeschlagen von der KH-App")
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
+                                }
+
                                 if state.useFPUconversion {
                                     proteinAndFat()
                                         .id(FocusedField.fat)
@@ -494,6 +504,9 @@ extension Treatments {
             })
             .onAppear {
                 configureView {
+                    if let g = prefillCarbs {
+                        state.applyPrefill(g)
+                    }
                     state.isActive = true
                     Task { @MainActor in
                         state.insulinCalculated = await state.calculateInsulin()
@@ -502,6 +515,20 @@ extension Treatments {
                     if PropertyPersistentFlags.shared.hasSeenFatProteinOrderChange != true {
                         showFatProteinOrderBanner = true
                     }
+                }
+            }
+            .onReceive(
+                Foundation.NotificationCenter.default
+                    .publisher(for: .carbPrefillUpdate)
+            ) { notification in
+                // A new `carbs?value=` URL arrived while this sheet is open: the new
+                // value replaces the prefill only if the user hasn't touched it yet.
+                guard let grams = notification.object as? Decimal else { return }
+                // Recalculate here: the carbs row's onChange only fires while that
+                // row is on screen (List), so the recommendation could otherwise
+                // stay at the old value.
+                if state.applyPrefillUpdate(grams) {
+                    handleDebouncedInput()
                 }
             }
             .onDisappear {

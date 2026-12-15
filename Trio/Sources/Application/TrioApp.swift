@@ -535,6 +535,26 @@ extension Notification.Name {
         switch components?.host {
         case "device-select-resp":
             resolver.resolve(NotificationCenter.self)!.post(name: .openFromGarminConnect, object: url)
+        case "carbs":
+            // A prefill URL from the KH app opens the treatments sheet with the carb
+            // field filled in; the user still confirms or discards it in the sheet.
+            // If the sheet is already open, a new URL may replace an untouched
+            // prefill there instead of being ignored.
+            let router = resolver.resolve(Router.self)!
+            switch Treatments.CarbPrefill.action(
+                for: url,
+                modal: router.mainModalScreen.value,
+                secondaryModal: router.mainSecondaryModalView.value
+            ) {
+            case .ignore:
+                debug(.default, "Ignoring carb prefill URL: \(url)")
+            case let .open(grams):
+                router.mainModalScreen.send(.treatmentView(prefillCarbs: grams))
+            case let .updateOpenSheet(grams):
+                // The open sheet replaces its value only while it still holds an
+                // untouched prefill (Treatments.StateModel.applyPrefillUpdate).
+                resolver.resolve(NotificationCenter.self)!.post(name: .carbPrefillUpdate, object: grams)
+            }
         default: break
         }
     }

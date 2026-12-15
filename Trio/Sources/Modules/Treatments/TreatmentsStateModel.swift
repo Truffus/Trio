@@ -97,6 +97,38 @@ extension Treatments {
         var protein: Decimal = 0
         var note: String = ""
 
+        /// Carb grams proposed by a `carbs?value=` prefill URL from the KH app; set only
+        /// by `applyPrefill(_:)` when the sheet was opened from such a URL.
+        var prefilledCarbs: Decimal?
+
+        /// True while the carb field still shows the prefilled grams, so the sheet can
+        /// label where the value came from until the user edits the field.
+        var showsPrefillHint: Bool { prefilledCarbs != nil && carbs == prefilledCarbs }
+
+        /// Applies a prefilled carb amount from a deep link. Assigns only the carb value
+        /// and the hint flag; it never stores, calculates, or boluses anything — the user
+        /// still confirms or discards the value with the sheet's buttons.
+        func applyPrefill(_ grams: Decimal) {
+            carbs = grams
+            prefilledCarbs = grams
+        }
+
+        /// Applies a carb value proposed by a second `carbs?value=` URL while the
+        /// sheet is already open. Replaces the prefill only while the sheet still
+        /// holds an untouched one — the user has not edited the carb field, typed a
+        /// bolus, or started a determination — and returns whether it applied.
+        /// Like `applyPrefill`, it never stores, calculates, or boluses anything.
+        func applyPrefillUpdate(_ grams: Decimal) -> Bool {
+            guard showsPrefillHint, amount == 0, !addButtonPressed, !isAwaitingDeterminationResult else {
+                return false
+            }
+            applyPrefill(grams)
+            // The recommendation shown so far belongs to the old value: clear it so
+            // it cannot be copied before the view recalculates for the new one.
+            insulinCalculated = 0
+            return true
+        }
+
         var date = Date()
         let defaultDate = Date()
 
