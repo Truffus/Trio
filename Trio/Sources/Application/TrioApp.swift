@@ -545,10 +545,13 @@ extension Notification.Name {
             // about (e.g. Home's local Quick-Pick sheet) blocks presenting another
             // one. This is also non-nil while the router's own treatments sheet is
             // open, which CarbPrefill.action rules out by checking `modal` first.
+            // Any window, not only the key one: while Trio returns from the
+            // background the window may not be key yet; checking all windows
+            // fails closed (the URL is only ignored, never deferred).
             let otherSheetPresented = UIApplication.shared.connectedScenes
                 .compactMap { $0 as? UIWindowScene }
-                .flatMap(\.windows)
-                .contains { $0.isKeyWindow && $0.rootViewController?.presentedViewController != nil }
+                .flatMap { $0.windows }
+                .contains { $0.rootViewController?.presentedViewController != nil }
             switch Treatments.CarbPrefill.action(
                 for: url,
                 modal: router.mainModalScreen.value,

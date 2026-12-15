@@ -175,7 +175,10 @@ import Testing
 
     @Test("Routing updates an already-open treatments sheet") func routingUpdatesOpenSheet() {
         // Both a prefilled and a plain sheet count as "the treatments sheet".
-        #expect(action("trio://carbs?value=42", modal: .treatmentView(prefillCarbs: 10), otherSheetPresented: false) == .updateOpenSheet(42))
+        #expect(
+            action("trio://carbs?value=42", modal: .treatmentView(prefillCarbs: 10), otherSheetPresented: false) ==
+                .updateOpenSheet(42)
+        )
         #expect(action("trio://carbs?value=42", modal: .treatmentView(), otherSheetPresented: false) == .updateOpenSheet(42))
     }
 
@@ -184,7 +187,10 @@ import Testing
         #expect(action("trio://carbs?value=42", modal: .history, otherSheetPresented: false) == .ignore)
         // Any non-nil secondary modal value means the screen is occupied.
         #expect(action("trio://carbs?value=42", modal: nil, secondaryModal: Date(), otherSheetPresented: false) == .ignore)
-        #expect(action("trio://carbs?value=42", modal: .treatmentView(), secondaryModal: Date(), otherSheetPresented: false) == .ignore)
+        #expect(
+            action("trio://carbs?value=42", modal: .treatmentView(), secondaryModal: Date(), otherSheetPresented: false) ==
+                .ignore
+        )
     }
 
     @Test("Routing ignores the URL while a sheet outside the router is presented") func routingIgnoresForeignSheets() {
