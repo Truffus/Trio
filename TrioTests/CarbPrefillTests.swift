@@ -147,38 +147,53 @@ import Testing
     private func action(
         _ urlString: String,
         modal: Screen?,
-        secondaryModal: Any? = nil
+        secondaryModal: Any? = nil,
+        otherSheetPresented: Bool
     ) -> Treatments.CarbPrefill.Action {
         guard let url = URL(string: urlString) else {
             Issue.record("Invalid test URL: \(urlString)")
             return .ignore
         }
-        return Treatments.CarbPrefill.action(for: url, modal: modal, secondaryModal: secondaryModal)
+        return Treatments.CarbPrefill.action(
+            for: url,
+            modal: modal,
+            secondaryModal: secondaryModal,
+            otherSheetPresented: otherSheetPresented
+        )
     }
 
     @Test("Routing ignores invalid or out-of-range URLs") func routingIgnoresInvalidURLs() {
-        #expect(action("trio://carbs?value=abc", modal: nil) == .ignore)
-        #expect(action("trio://carbs?value=0", modal: nil) == .ignore)
-        #expect(action("trio://carbs?value=251", modal: nil) == .ignore)
-        #expect(action("trio://bolus?value=10", modal: nil) == .ignore)
+        #expect(action("trio://carbs?value=abc", modal: nil, otherSheetPresented: false) == .ignore)
+        #expect(action("trio://carbs?value=0", modal: nil, otherSheetPresented: false) == .ignore)
+        #expect(action("trio://carbs?value=251", modal: nil, otherSheetPresented: false) == .ignore)
+        #expect(action("trio://bolus?value=10", modal: nil, otherSheetPresented: false) == .ignore)
     }
 
     @Test("Routing opens the treatments sheet when no modal is shown") func routingOpensSheet() {
-        #expect(action("trio://carbs?value=42", modal: nil) == .open(42))
+        #expect(action("trio://carbs?value=42", modal: nil, otherSheetPresented: false) == .open(42))
     }
 
     @Test("Routing updates an already-open treatments sheet") func routingUpdatesOpenSheet() {
         // Both a prefilled and a plain sheet count as "the treatments sheet".
-        #expect(action("trio://carbs?value=42", modal: .treatmentView(prefillCarbs: 10)) == .updateOpenSheet(42))
-        #expect(action("trio://carbs?value=42", modal: .treatmentView()) == .updateOpenSheet(42))
+        #expect(action("trio://carbs?value=42", modal: .treatmentView(prefillCarbs: 10), otherSheetPresented: false) == .updateOpenSheet(42))
+        #expect(action("trio://carbs?value=42", modal: .treatmentView(), otherSheetPresented: false) == .updateOpenSheet(42))
     }
 
     @Test("Routing ignores other modals and any secondary modal") func routingIgnoresOccupiedScreens() {
-        #expect(action("trio://carbs?value=42", modal: .settings) == .ignore)
-        #expect(action("trio://carbs?value=42", modal: .history) == .ignore)
+        #expect(action("trio://carbs?value=42", modal: .settings, otherSheetPresented: false) == .ignore)
+        #expect(action("trio://carbs?value=42", modal: .history, otherSheetPresented: false) == .ignore)
         // Any non-nil secondary modal value means the screen is occupied.
-        #expect(action("trio://carbs?value=42", modal: nil, secondaryModal: Date()) == .ignore)
-        #expect(action("trio://carbs?value=42", modal: .treatmentView(), secondaryModal: Date()) == .ignore)
+        #expect(action("trio://carbs?value=42", modal: nil, secondaryModal: Date(), otherSheetPresented: false) == .ignore)
+        #expect(action("trio://carbs?value=42", modal: .treatmentView(), secondaryModal: Date(), otherSheetPresented: false) == .ignore)
+    }
+
+    @Test("Routing ignores the URL while a sheet outside the router is presented") func routingIgnoresForeignSheets() {
+        // A local sheet inside a feature view (e.g. Home's Quick-Pick) is invisible
+        // to the router: SwiftUI cannot present the treatments sheet over it.
+        #expect(action("trio://carbs?value=42", modal: nil, otherSheetPresented: true) == .ignore)
+        // The router's own treatments sheet is presented over the root too, so the
+        // grams update that open sheet instead of being ignored.
+        #expect(action("trio://carbs?value=42", modal: .treatmentView(), otherSheetPresented: true) == .updateOpenSheet(42))
     }
 
     // MARK: - Screen

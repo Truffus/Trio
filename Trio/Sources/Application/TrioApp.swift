@@ -541,13 +541,26 @@ extension Notification.Name {
             // If the sheet is already open, a new URL may replace an untouched
             // prefill there instead of being ignored.
             let router = resolver.resolve(Router.self)!
+            // A sheet presented over the app's root that the router does not know
+            // about (e.g. Home's local Quick-Pick sheet) blocks presenting another
+            // one. This is also non-nil while the router's own treatments sheet is
+            // open, which CarbPrefill.action rules out by checking `modal` first.
+            let otherSheetPresented = UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+                .flatMap(\.windows)
+                .contains { $0.isKeyWindow && $0.rootViewController?.presentedViewController != nil }
             switch Treatments.CarbPrefill.action(
                 for: url,
                 modal: router.mainModalScreen.value,
-                secondaryModal: router.mainSecondaryModalView.value
+                secondaryModal: router.mainSecondaryModalView.value,
+                otherSheetPresented: otherSheetPresented
             ) {
             case .ignore:
-                debug(.default, "Ignoring carb prefill URL: \(url)")
+                debug(
+                    .default,
+                    "Ignoring carb prefill URL: \(url)"
+                        + (otherSheetPresented ? " (another sheet is presented over the app's root)" : "")
+                )
             case let .open(grams):
                 router.mainModalScreen.send(.treatmentView(prefillCarbs: grams))
             case let .updateOpenSheet(grams):

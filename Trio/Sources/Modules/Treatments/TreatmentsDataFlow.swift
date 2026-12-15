@@ -55,11 +55,20 @@ extension Treatments {
         /// Decides what to do with a `carbs?value=` deep link. `modal` and
         /// `secondaryModal` are the router's current modal values; any non-nil
         /// secondary modal means the screen is occupied and the URL is ignored.
-        static func action(for url: URL, modal: Screen?, secondaryModal: Any?) -> Action {
+        /// `otherSheetPresented` is true when a view controller is presented over
+        /// the app's root that the router does not know about (e.g. a local sheet
+        /// inside a feature view); SwiftUI cannot present a second sheet over it,
+        /// so the URL is ignored when the router shows no modal of its own.
+        static func action(
+            for url: URL,
+            modal: Screen?,
+            secondaryModal: Any?,
+            otherSheetPresented: Bool
+        ) -> Action {
             guard let grams = grams(from: url) else { return .ignore }
             guard secondaryModal == nil else { return .ignore }
             switch modal {
-            case nil: return .open(grams)
+            case nil: return otherSheetPresented ? .ignore : .open(grams)
             case .treatmentView: return .updateOpenSheet(grams)
             case .some: return .ignore
             }
