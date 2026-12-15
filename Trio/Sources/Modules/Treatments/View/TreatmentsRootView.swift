@@ -506,6 +506,10 @@ extension Treatments {
                 configureView {
                     if let g = prefillCarbs {
                         state.applyPrefill(g)
+                        // The forecast must include the prefilled carbs from the start
+                        // (simulator check 15.12.: it showed a no-carb forecast until an
+                        // input changed); same path as typing the value.
+                        handleDebouncedInput()
                     }
                     state.isActive = true
                     Task { @MainActor in
