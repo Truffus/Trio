@@ -323,6 +323,71 @@ import Testing
     }
 }
 
+@Suite("Carb Prefill: carbs that are saved already") @MainActor struct CarbPrefillSavedEarlierTests {
+    private let stack: CoreDataStack
+    private let state = Treatments.StateModel()
+    private let now = Date()
+
+    init() async throws {
+        let stack = try await CoreDataStack.createForTests()
+        self.stack = stack
+        state.khAppReturnDevice.makeContext = { stack.newTaskContext() }
+    }
+
+    private func save(_ carbs: Double, minutesAgo: Double, isFPU: Bool = false) async throws {
+        let context = stack.newTaskContext()
+        let date = now.addingTimeInterval(-minutesAgo * 60)
+        try await context.perform {
+            let entry = CarbEntryStored(context: context)
+            entry.id = UUID()
+            entry.carbs = carbs
+            entry.date = date
+            entry.isFPU = isFPU
+            try context.save()
+        }
+    }
+
+    private func look(_ grams: Decimal = 45) async -> Date? {
+        state.applyPrefill(grams)
+        await state.lookForSavedCarbs()
+        return state.savedEarlier?.date
+    }
+
+    private func isNear(_ date: Date?, minutesAgo: Double) -> Bool {
+        guard let date else { return false }
+        return abs(date.timeIntervalSince(now) + minutesAgo * 60) < 1
+    }
+
+    @Test("Found for 15 minutes; the newest one counts") func found() async throws {
+        #expect(await look() == nil)
+        try await save(45, minutesAgo: 16)
+        #expect(await look() == nil)
+        try await save(45, minutesAgo: 14)
+        #expect(isNear(await look(), minutesAgo: 14))
+        try await save(45, minutesAgo: 3)
+        #expect(isNear(await look(), minutesAgo: 3))
+        // Nothing else in the sheet changes.
+        #expect(state.carbs == 45)
+        #expect(state.amount == 0)
+    }
+
+    @Test("Other grams and the equivalents of fat and protein do not count") func others() async throws {
+        try await save(44, minutesAgo: 2)
+        try await save(45, minutesAgo: 2, isFPU: true)
+        #expect(await look() == nil)
+        // A new value takes the word of the old one away.
+        #expect(await look(44) != nil)
+        #expect(await look(45) == nil)
+    }
+
+    @Test("Nothing for carbs typed in Trio") func withoutPrefill() async throws {
+        try await save(45, minutesAgo: 2)
+        state.carbs = 45
+        await state.lookForSavedCarbs()
+        #expect(state.savedEarlier == nil)
+    }
+}
+
 @Suite("Return to the KH app") struct KHAppReturnTests {
     private typealias Facts = Treatments.KHAppReturn.Facts
     private typealias Entries = Treatments.KHAppReturn.StoredEntries

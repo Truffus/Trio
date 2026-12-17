@@ -367,6 +367,12 @@ extension Treatments {
                                     Text(verbatim: "Vorgeschlagen von der KH-App")
                                         .font(.footnote)
                                         .foregroundStyle(.secondary)
+
+                                    if let saved = state.savedEarlier {
+                                        Text(savedEarlierText(saved))
+                                            .font(.footnote)
+                                            .foregroundStyle(.orange)
+                                    }
                                 }
 
                                 if state.useFPUconversion {
@@ -537,6 +543,7 @@ extension Treatments {
                     handleDebouncedInput()
                 }
             }
+            .task(id: state.prefilledCarbs) { await state.lookForSavedCarbs() }
             .onDisappear {
                 state.isActive = false
                 state.addButtonPressed = false
@@ -588,6 +595,12 @@ extension Treatments {
                     )
                 }
             }
+        }
+
+        private func savedEarlierText(_ saved: Treatments.CarbPrefill.SavedEarlier) -> String {
+            let grams = mealFormatter.string(from: saved.grams as NSDecimalNumber) ?? ""
+            let time = saved.date.formatted(date: .omitted, time: .shortened)
+            return String(localized: "\(grams) g were already saved at \(time).")
         }
 
         private var rejectedPrefillTitle: Text {

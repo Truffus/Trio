@@ -52,6 +52,33 @@ extension Treatments {
             mutating func forget() { kept = nil }
         }
 
+        /// Carbs that Trio saved already, with the grams the KH app proposes now.
+        struct SavedEarlier: Equatable {
+            static let maxAge: TimeInterval = 15 * 60
+
+            let grams: Decimal
+            let date: Date
+
+            /// Reads the newest such entry of the last 15 minutes; nil when there is
+            /// none or the store is not readable.
+            static func find(
+                _ grams: Decimal, now: Date, in context: NSManagedObjectContext
+            ) async -> SavedEarlier? {
+                await context.perform {
+                    let request = CarbEntryStored.fetchRequest()
+                    request.predicate = NSPredicate(
+                        format: "isFPU == NO AND carbs == %lf AND date >= %@ AND date <= %@",
+                        Double(truncating: grams as NSDecimalNumber),
+                        now.addingTimeInterval(-maxAge) as NSDate, now as NSDate
+                    )
+                    request.sortDescriptors = [NSSortDescriptor(key: "date", ascending: false)]
+                    request.fetchLimit = 1
+                    guard let date = (try? context.fetch(request))?.first?.date else { return nil }
+                    return SavedEarlier(grams: grams, date: date)
+                }
+            }
+        }
+
         /// A value from the KH app that the open sheet did not take over.
         struct Rejection: Equatable {
             let grams: Decimal

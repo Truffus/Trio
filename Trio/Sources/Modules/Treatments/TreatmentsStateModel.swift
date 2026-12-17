@@ -137,6 +137,23 @@ extension Treatments {
             return true
         }
 
+        /// The proposed grams are in the store already: after a refused bolus or a
+        /// cancelled authentication, or because the KH app sent them twice.
+        var savedEarlier: CarbPrefill.SavedEarlier?
+
+        /// Looks whether the proposed carbs were saved a short while ago. Only a hint
+        /// for the person: it reads, and neither blocks nor changes anything.
+        @MainActor func lookForSavedCarbs() async {
+            savedEarlier = nil
+            guard let grams = prefilledCarbs, !addButtonPressed else { return }
+            let context = khAppReturnDevice.makeContext()
+            context.name = "carbPrefillSavedEarlier"
+            let found = await CarbPrefill.SavedEarlier.find(grams, now: Date(), in: context)
+            // A newer value came meanwhile: its own look decides.
+            guard prefilledCarbs == grams else { return }
+            savedEarlier = found
+        }
+
         /// The last value from the KH app this sheet did not take over, for the alert.
         var rejectedPrefill: CarbPrefill.Rejection?
 
