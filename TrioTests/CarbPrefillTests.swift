@@ -446,12 +446,30 @@ import Testing
         #expect(phone.opened.isEmpty)
     }
 
-    @Test("Authentication cancelled: no bolus, stays") func notUnlocked() async throws {
+    @Test("Authentication cancelled: no bolus, stays, and says that the carbs are saved") func notUnlocked() async throws {
         state.unlockmanager = FakeUnlock(fails: true)
         state.amount = 1
         try await press()
         #expect(aps.boluses.isEmpty)
         #expect(phone.opened.isEmpty)
+        #expect(try await count("CarbEntryStored") == 1)
+        #expect(state.showDeterminationFailureAlert)
+        #expect(state.determinationFailureMessage.contains("45 g"))
+    }
+
+    @Test("Authentication cancelled: no word about carbs that are not ours or not stored", arguments: [true, false])
+    func notUnlockedWithoutNote(ours: Bool) async throws {
+        let other = try await CoreDataStack.createForTests()
+        state.unlockmanager = FakeUnlock(fails: true)
+        state.amount = 1
+        if ours {
+            state.khAppReturnDevice.makeContext = { other.newTaskContext() } // not found
+        } else {
+            state.prefilledCarbs = nil
+        }
+        try await press()
+        #expect(state.showDeterminationFailureAlert)
+        #expect(!state.determinationFailureMessage.contains("45"))
     }
 
     @Test(

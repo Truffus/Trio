@@ -651,6 +651,19 @@ extension Treatments {
             khAppReturnDevice.open(KHAppReturn.url)
         }
 
+        /// Trio saves the carbs before it asks for the authentication. The KH app offers
+        /// the same meal again, so the error says when they are in the store already.
+        /// Empty when they are not, or when the insulin was saved too.
+        @MainActor private func savedCarbsNote(for press: KHAppReturn.Press?) async -> String {
+            guard let press, press.confirmedAt == nil, let before = press.storedBefore,
+                  let after = await storedEntries(of: press), after.carbs == before.carbs + 1
+            else { return "" }
+            let grams = press.carbs.formatted(.number.precision(.fractionLength(0)))
+            return "\n\n" + String(
+                localized: "The \(grams) g of carbs are already saved. Please do not send them again, only give the bolus."
+            )
+        }
+
         /// Neither the router nor a view has a sheet or an alert open.
         @MainActor private var screenIsFree: Bool {
             router.mainModalScreen.value == nil && router.mainSecondaryModalView.value == nil
@@ -778,11 +791,12 @@ extension Treatments {
                 }
             } catch {
                 debug(.bolusState, "Authentication error for pump bolus: \(error)")
+                let savedCarbsNote = await savedCarbsNote(for: press)
 
                 await MainActor.run {
                     self.isAwaitingDeterminationResult = false
                     self.showDeterminationFailureAlert = true
-                    self.determinationFailureMessage = parseAuthenticationError(from: error)
+                    self.determinationFailureMessage = parseAuthenticationError(from: error) + savedCarbsNote
                 }
             }
         }
@@ -814,10 +828,11 @@ extension Treatments {
                 }
             } catch {
                 debug(.bolusState, "authentication error for external insulin: \(error)")
+                let savedCarbsNote = await savedCarbsNote(for: press)
                 await MainActor.run {
                     self.isAwaitingDeterminationResult = false
                     self.showDeterminationFailureAlert = true
-                    self.determinationFailureMessage = parseAuthenticationError(from: error)
+                    self.determinationFailureMessage = parseAuthenticationError(from: error) + savedCarbsNote
                 }
             }
         }

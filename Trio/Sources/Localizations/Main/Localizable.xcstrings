@@ -293335,6 +293335,16 @@
         }
       }
     },
+    "The %@ g of carbs are already saved. Please do not send them again, only give the bolus." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die %@ g Kohlenhydrate sind schon gespeichert. Bitte nicht noch einmal senden, nur den Bolus abgeben."
+          }
+        }
+      }
+    },
     "The Adjustment Factor (AF) allows you to control how quickly and effectively Dynamic ISF responds to changes in glucose levels." : {
       "localizations" : {
         "bg" : {
