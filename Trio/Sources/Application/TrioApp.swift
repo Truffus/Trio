@@ -395,9 +395,6 @@ extension Notification.Name {
                     useWaitingPrefill()
                 }
             }
-            .onChange(of: developmentBranchAlerter.isPresented) { _, isPresented in
-                if !isPresented { useWaitingPrefill() }
-            }
             // A first-time user is still in onboarding when the loading screen goes away, so the
             // warning is held back there. Raise it as the completion splash gives way to the app.
             .onChange(of: showOnboardingCompletedSplash) { _, isShowingSplash in
@@ -536,27 +533,44 @@ extension Notification.Name {
         try await overrideRunDeletion
     }
 
-    /// Uses a prefill URL that came too early, through the same checks as any other.
-    /// While the branch warning is up it keeps waiting; closing that calls this again.
+    /// Uses a prefill URL that came too early, through the same checks as any other,
+    /// as soon as nothing covers the app; forgets it when that takes too long.
     private func useWaitingPrefill() {
         Task { @MainActor in
-            // A closing alert still counts as presented for a moment.
-            try? await Task.sleep(for: .seconds(1))
-            guard !showLoadingView, !developmentBranchAlerter.isPresented,
-                  let url = waitingPrefill.take(now: Date())
-            else { return }
-            handleURL(url)
+            while waitingPrefill.next(now: Date()) != nil {
+                // A closing alert or sheet still counts as presented for a moment.
+                try? await Task.sleep(for: .seconds(1))
+                guard let next = waitingPrefill.next(now: Date()), prefillAction(for: next) != .wait,
+                      let url = waitingPrefill.take(now: Date())
+                else { continue }
+                handleURL(url)
+            }
         }
+    }
+
+    private func prefillAction(for url: URL) -> Treatments.CarbPrefill.Action {
+        let router = resolver.resolve(Router.self)!
+        // A sheet presented over the app's root that the router does not know
+        // about (e.g. Home's local Quick-Pick sheet) blocks presenting another
+        // one. This is also non-nil while the router's own treatments sheet is
+        // open, which CarbPrefill.action rules out by checking `modal` first.
+        // Any window, not only the key one: while Trio returns from the
+        // background the window may not be key yet; checking all windows
+        // fails closed (the URL only waits).
+        let otherSheetPresented = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }
+            .contains { $0.rootViewController?.presentedViewController != nil }
+        return Treatments.CarbPrefill.action(
+            for: url,
+            modal: router.mainModalScreen.value,
+            secondaryModal: router.mainSecondaryModalView.value,
+            otherSheetPresented: otherSheetPresented || developmentBranchAlerter.isPresented
+        )
     }
 
     private func handleURL(_ url: URL) {
         let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
-
-        // The branch warning covers the app: the value waits until it is closed.
-        if components?.host == "carbs", developmentBranchAlerter.isPresented {
-            waitingPrefill.keep(url, at: Date())
-            return
-        }
 
         switch components?.host {
         case "device-select-resp":
@@ -566,32 +580,16 @@ extension Notification.Name {
             // field filled in; the user still confirms or discards it in the sheet.
             // If the sheet is already open, a new URL may replace an untouched
             // prefill there instead of being ignored.
-            let router = resolver.resolve(Router.self)!
-            // A sheet presented over the app's root that the router does not know
-            // about (e.g. Home's local Quick-Pick sheet) blocks presenting another
-            // one. This is also non-nil while the router's own treatments sheet is
-            // open, which CarbPrefill.action rules out by checking `modal` first.
-            // Any window, not only the key one: while Trio returns from the
-            // background the window may not be key yet; checking all windows
-            // fails closed (the URL is only ignored, never deferred).
-            let otherSheetPresented = UIApplication.shared.connectedScenes
-                .compactMap { $0 as? UIWindowScene }
-                .flatMap { $0.windows }
-                .contains { $0.rootViewController?.presentedViewController != nil }
-            switch Treatments.CarbPrefill.action(
-                for: url,
-                modal: router.mainModalScreen.value,
-                secondaryModal: router.mainSecondaryModalView.value,
-                otherSheetPresented: otherSheetPresented
-            ) {
+            let action = prefillAction(for: url)
+            waitingPrefill.arrived(url, action: action, at: Date())
+            switch action {
             case .ignore:
-                debug(
-                    .default,
-                    "Ignoring carb prefill URL: \(url)"
-                        + (otherSheetPresented ? " (another sheet is presented over the app's root)" : "")
-                )
+                debug(.default, "Ignoring carb prefill URL: \(url)")
+            case .wait:
+                debug(.default, "Carb prefill URL waits, something covers the app: \(url)")
+                useWaitingPrefill()
             case let .open(grams):
-                router.mainModalScreen.send(.treatmentView(prefillCarbs: grams))
+                resolver.resolve(Router.self)!.mainModalScreen.send(.treatmentView(prefillCarbs: grams))
             case let .updateOpenSheet(grams):
                 // The open sheet replaces its value only while it still holds an
                 // untouched prefill (Treatments.StateModel.applyPrefillUpdate).

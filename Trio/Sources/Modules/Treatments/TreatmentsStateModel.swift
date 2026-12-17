@@ -141,7 +141,7 @@ extension Treatments {
         var rejectedPrefill: CarbPrefill.Rejection?
 
         /// The last button press, for the way back to the KH app; nil when it cannot lead there.
-        @ObservationIgnored @MainActor private var currentPress: KHAppReturn.Press?
+        @ObservationIgnored @MainActor private(set) var currentPress: KHAppReturn.Press?
         @ObservationIgnored var khAppReturnDevice = KHAppReturn.Device.live
         @ObservationIgnored @MainActor private var hasReturnedToKHApp = false
 
@@ -579,6 +579,8 @@ extension Treatments {
                 guard glucoseStorage.isGlucoseDataFresh(glucoseDate) else {
                     await MainActor.run {
                         isAwaitingDeterminationResult = false
+                        // An error shown already says more, e.g. that the carbs are saved.
+                        guard !showDeterminationFailureAlert else { return }
                         showDeterminationFailureAlert = true
                         determinationFailureMessage = "Glucose data is stale"
                     }
@@ -639,7 +641,7 @@ extension Treatments {
                 ),
                 confirmedAt: press.confirmedAt,
                 cancelRequested: apsManager.bolusCancelRequestedAt.value.map { $0 >= press.startedAt } ?? false,
-                alertShown: showDeterminationFailureAlert || pumpAlert,
+                alertShown: showDeterminationFailureAlert || rejectedPrefill != nil || pumpAlert,
                 screenIsFree: screenIsFree,
                 appIsActive: khAppReturnDevice.isAppActive()
             )

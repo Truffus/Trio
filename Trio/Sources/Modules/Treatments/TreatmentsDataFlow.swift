@@ -12,8 +12,8 @@ extension Treatments {
     /// Anything outside `range` or not matching the strict shape is ignored (nil),
     /// so no sheet is opened for a malformed or out-of-range request.
     enum CarbPrefill {
-        /// A prefill URL that came while Trio could not show the sheet yet: it was
-        /// still starting, or its branch warning was up. Used once, or forgotten.
+        /// A prefill URL that came while Trio could not show the sheet: it was still
+        /// starting, or another sheet or alert was open. Used once, or forgotten.
         struct Waiting {
             /// Older than this, the person is doing something else by now.
             static let maxAge: TimeInterval = 60
@@ -26,11 +26,27 @@ extension Treatments {
                 kept = (url, date)
             }
 
+            /// The kept URL, only while it is fresh.
+            func next(now: Date) -> URL? {
+                guard let kept, (0 ... Self.maxAge).contains(now.timeIntervalSince(kept.at)) else { return nil }
+                return kept.url
+            }
+
             /// Hands the URL out once, and only while it is fresh.
             mutating func take(now: Date) -> URL? {
                 defer { kept = nil }
-                guard let kept, (0 ... Self.maxAge).contains(now.timeIntervalSince(kept.at)) else { return nil }
-                return kept.url
+                return next(now: now)
+            }
+
+            /// What an arriving URL means for the kept one: it waits itself, or it is
+            /// used now and an older one must not replace it later.
+            mutating func arrived(_ url: URL, action: Action, at date: Date) {
+                switch action {
+                case .wait: keep(url, at: date)
+                case .open,
+                     .updateOpenSheet: forget()
+                case .ignore: break
+                }
             }
 
             mutating func forget() { kept = nil }
@@ -49,9 +65,10 @@ extension Treatments {
         /// What `TrioApp.handleURL` should do with a `carbs?value=` deep link, given
         /// the modals currently on screen.
         enum Action: Equatable {
-            /// Leave everything alone: the URL is malformed or out of range, or the
-            /// screen is occupied by another modal.
+            /// Leave everything alone: the URL is malformed or out of range.
             case ignore
+            /// The screen is occupied by another sheet or alert: try again when it is free.
+            case wait
             /// No sheet is open: open the treatments sheet with these grams prefilled.
             case open(Decimal)
             /// The treatments sheet is already open: offer these grams to it. The
@@ -88,11 +105,11 @@ extension Treatments {
 
         /// Decides what to do with a `carbs?value=` deep link. `modal` and
         /// `secondaryModal` are the router's current modal values; any non-nil
-        /// secondary modal means the screen is occupied and the URL is ignored.
+        /// secondary modal means the screen is occupied and the URL has to wait.
         /// `otherSheetPresented` is true when a view controller is presented over
         /// the app's root that the router does not know about (e.g. a local sheet
         /// inside a feature view); SwiftUI cannot present a second sheet over it,
-        /// so the URL is ignored when the router shows no modal of its own.
+        /// so the URL waits when the router shows no modal of its own.
         static func action(
             for url: URL,
             modal: Screen?,
@@ -100,11 +117,11 @@ extension Treatments {
             otherSheetPresented: Bool
         ) -> Action {
             guard let grams = grams(from: url) else { return .ignore }
-            guard secondaryModal == nil else { return .ignore }
+            guard secondaryModal == nil else { return .wait }
             switch modal {
-            case nil: return otherSheetPresented ? .ignore : .open(grams)
+            case nil: return otherSheetPresented ? .wait : .open(grams)
             case .treatmentView: return .updateOpenSheet(grams)
-            case .some: return .ignore
+            case .some: return .wait
             }
         }
 
@@ -251,7 +268,8 @@ extension Treatments {
             var confirmedAt: Date?
             /// Somebody asked to cancel a bolus since the press, anywhere in Trio.
             var cancelRequested: Bool
-            /// The sheet shows an error, or Trio an alert of the pump (`concernsPump`).
+            /// The sheet shows an error or a value it did not take over, or Trio an
+            /// alert of the pump (`concernsPump`).
             var alertShown: Bool
             /// No sheet is open, not even one that is just closing.
             var screenIsFree: Bool

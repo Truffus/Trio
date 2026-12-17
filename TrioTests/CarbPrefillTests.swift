@@ -187,23 +187,23 @@ import Testing
         #expect(action("trio://carbs?value=42", modal: .treatmentView(), otherSheetPresented: false) == .updateOpenSheet(42))
     }
 
-    @Test("Routing ignores other modals and any secondary modal") func routingIgnoresOccupiedScreens() {
-        #expect(action("trio://carbs?value=42", modal: .settings, otherSheetPresented: false) == .ignore)
-        #expect(action("trio://carbs?value=42", modal: .history, otherSheetPresented: false) == .ignore)
+    @Test("Routing waits for other modals and any secondary modal") func routingWaitsForOccupiedScreens() {
+        #expect(action("trio://carbs?value=42", modal: .settings, otherSheetPresented: false) == .wait)
+        #expect(action("trio://carbs?value=42", modal: .history, otherSheetPresented: false) == .wait)
         // Any non-nil secondary modal value means the screen is occupied.
-        #expect(action("trio://carbs?value=42", modal: nil, secondaryModal: Date(), otherSheetPresented: false) == .ignore)
+        #expect(action("trio://carbs?value=42", modal: nil, secondaryModal: Date(), otherSheetPresented: false) == .wait)
         #expect(
             action("trio://carbs?value=42", modal: .treatmentView(), secondaryModal: Date(), otherSheetPresented: false) ==
-                .ignore
+                .wait
         )
     }
 
-    @Test("Routing ignores the URL while a sheet outside the router is presented") func routingIgnoresForeignSheets() {
+    @Test("Routing waits while a sheet outside the router is presented") func routingWaitsForForeignSheets() {
         // A local sheet inside a feature view (e.g. Home's Quick-Pick) is invisible
         // to the router: SwiftUI cannot present the treatments sheet over it.
-        #expect(action("trio://carbs?value=42", modal: nil, otherSheetPresented: true) == .ignore)
+        #expect(action("trio://carbs?value=42", modal: nil, otherSheetPresented: true) == .wait)
         // The router's own treatments sheet is presented over the root too, so the
-        // grams update that open sheet instead of being ignored.
+        // grams update that open sheet instead of waiting.
         #expect(action("trio://carbs?value=42", modal: .treatmentView(), otherSheetPresented: true) == .updateOpenSheet(42))
     }
 
@@ -291,6 +291,28 @@ import Testing
         waiting.keep(newer, at: start.addingTimeInterval(5))
         waiting.keep(try #require(URL(string: "trio://device-select-resp?x=1")), at: start.addingTimeInterval(6))
         #expect(waiting.take(now: start.addingTimeInterval(64)) == newer)
+    }
+
+    @Test("A URL used at once clears the kept one, so it cannot come back later", arguments: [
+        Treatments.CarbPrefill.Action.open(52), .updateOpenSheet(52)
+    ]) func usedAtOnce(action: Treatments.CarbPrefill.Action) throws {
+        var waiting = Treatments.CarbPrefill.Waiting()
+        let newer = try #require(URL(string: "trio://carbs?value=52"))
+        waiting.keep(meal, at: start)
+        waiting.arrived(newer, action: action, at: start)
+        #expect(waiting.next(now: start) == nil)
+    }
+
+    @Test("A URL that has to wait replaces the kept one, an invalid one does not") func arrivedWhileCovered() throws {
+        var waiting = Treatments.CarbPrefill.Waiting()
+        let newer = try #require(URL(string: "trio://carbs?value=52"))
+        waiting.keep(meal, at: start)
+        waiting.arrived(try #require(URL(string: "trio://carbs?value=abc")), action: .ignore, at: start)
+        #expect(waiting.next(now: start) == meal)
+        waiting.arrived(newer, action: .wait, at: start.addingTimeInterval(30))
+        // Looking does not use it up; the minute counts from its own arrival.
+        #expect(waiting.next(now: start.addingTimeInterval(90)) == newer)
+        #expect(waiting.next(now: start.addingTimeInterval(91)) == nil)
     }
 
     @Test("Forgotten when onboarding comes") func forgotten() {
@@ -423,6 +445,54 @@ import Testing
         try await press()
         #expect(aps.boluses == [1.35])
         #expect(returned)
+    }
+
+    @Test("A second treatment from the same sheet does not switch again") func switchesOnce() async throws {
+        state.amount = 1
+        try await press()
+        #expect(returned)
+        state.router.mainModalScreen.send(.treatmentView(prefillCarbs: 45))
+        // Another time, so that its entries count as its own.
+        state.date = Date().addingTimeInterval(60)
+        try await press()
+        #expect(aps.boluses.count == 2)
+        #expect(try await count("CarbEntryStored") == 2)
+        #expect(returned)
+    }
+
+    @Test("The time of the acceptance counts, not the end of the bolus call") func acceptanceTime() async throws {
+        state.amount = 1
+        aps.duringBolus = { try? await Task.sleep(for: .seconds(1.5)) }
+        let pressed = Date()
+        try await press(seconds: 3)
+        let confirmedAt = try #require(state.currentPress?.confirmedAt)
+        #expect(confirmedAt.timeIntervalSince(pressed) < 1.4)
+        #expect(aps.acceptedAt.map { abs($0.timeIntervalSince(confirmedAt)) < 0.2 } == true)
+    }
+
+    @Test("Trio's own cancel notes the time, also without a running bolus") func realCancel() async throws {
+        let real = try #require(state.resolver?.resolve(APSManager.self))
+        #expect(real.bolusCancelRequestedAt.value == nil)
+        await real.cancelBolus(nil)
+        #expect(real.bolusCancelRequestedAt.value != nil)
+    }
+
+    @Test("A value that was not taken over is still shown: stays") func rejectedValueShown() async throws {
+        state.amount = 1
+        let state = state
+        aps.duringBolus = { await MainActor.run { _ = state.applyPrefillUpdate(52) } }
+        try await press()
+        #expect(aps.boluses == [1])
+        #expect(phone.opened.isEmpty)
+    }
+
+    @Test("Stale glucose does not overwrite the word about the saved carbs") func staleGlucoseKeepsError() async throws {
+        state.unlockmanager = FakeUnlock(fails: true)
+        state.glucoseFromPersistence = []
+        state.amount = 1
+        try await press()
+        #expect(state.showDeterminationFailureAlert)
+        #expect(state.determinationFailureMessage.contains("45 g"))
     }
 
     @Test("Refused bolus: stays") func refused() async throws {
@@ -650,11 +720,13 @@ private struct FakeUnlock: UnlockManager {
 private final class FakeAPSManager: APSManager, @unchecked Sendable {
     var accepts = true
     var boluses: [Double] = []
+    var acceptedAt: Date?
     var duringBolus: () async -> Void = {}
     var onDetermination: () -> Void = {}
 
     func enactBolus(amount: Double, isSMB _: Bool, callback: ((Bool, String) -> Void)?) async {
         boluses.append(amount)
+        if accepts { acceptedAt = Date() }
         callback?(accepts, "")
         await duringBolus()
         onDetermination()
