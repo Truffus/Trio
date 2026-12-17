@@ -1,4 +1,7 @@
+import CoreData
 import Foundation
+import LoopKit
+import UIKit
 
 enum Treatments {
     enum Config {}
@@ -9,6 +12,13 @@ extension Treatments {
     /// Anything outside `range` or not matching the strict shape is ignored (nil),
     /// so no sheet is opened for a malformed or out-of-range request.
     enum CarbPrefill {
+        /// A value from the KH app that the open sheet did not take over.
+        struct Rejection: Equatable {
+            let grams: Decimal
+            /// The button was pressed: the last meal may be stored already.
+            let isSent: Bool
+        }
+
         /// Accepted gram range for a prefill.
         static let range: ClosedRange<Decimal> = 1...250
 
@@ -95,45 +105,140 @@ extension Treatments {
         /// A later switch would surprise the person: they may be doing something else.
         static let maxDelay: TimeInterval = 10
 
-        /// What one press of the treatment button has brought so far. Every press
-        /// starts a new one, and a report that names an older one is dropped: an
-        /// accepted bolus never confirms the next treatment of the same sheet.
-        struct Treatment {
-            let id = UUID()
-            private(set) var confirmedAt: Date?
-            var cancelStarted = false
+        /// One press of the treatment button: what was entered, and what is known
+        /// about it since. The press is handed through the whole treatment, so a
+        /// report of one press never confirms another.
+        @MainActor final class Press {
+            let startedAt = Date()
+            let carbs: Decimal
+            let date: Date
+            let isInsulinGiven: Bool
+            /// External insulin of this press; nil for a pump bolus or none.
+            let externalInsulin: Decimal?
+            let hasFatOrProtein: Bool
 
-            mutating func confirm(_ id: UUID, at date: Date) {
-                guard id == self.id else { return }
-                confirmedAt = date
+            var storedBefore: StoredEntries?
+            /// Links the carb equivalents of fat and protein to their entry.
+            var fpuID: UUID?
+            /// When the pump accepted the bolus, or when external insulin or carbs
+            /// without insulin were saved; nil while refused, failed or unknown.
+            var confirmedAt: Date?
+
+            init(carbs: Decimal, date: Date, isInsulinGiven: Bool, externalInsulin: Decimal?, hasFatOrProtein: Bool) {
+                self.carbs = carbs
+                self.date = date
+                self.isInsulinGiven = isInsulinGiven
+                self.externalInsulin = externalInsulin
+                self.hasFatOrProtein = hasFatOrProtein
             }
         }
 
+        /// How many entries with the values of a press the store holds. Saving reports
+        /// no failure, so they are counted before and after it.
+        struct StoredEntries: Equatable {
+            var carbs: Int
+            var externalInsulin: Int
+            var carbEquivalents: Int
+
+            /// Exactly one new entry of each entered kind. Two presses at once, and fat
+            /// or protein too small for carb equivalents, count as not stored.
+            func holdsPress(since before: StoredEntries, externalInsulin hasExternal: Bool, fatOrProtein: Bool) -> Bool {
+                carbs == before.carbs + 1
+                    && (!hasExternal || externalInsulin == before.externalInsulin + 1)
+                    && (!fatOrProtein || carbEquivalents > 0)
+            }
+
+            /// Reads with a context that sees the store only; nil when not readable.
+            static func count(
+                carbs: Decimal, date: Date, externalInsulin: Decimal?, fpuID: UUID?,
+                in context: NSManagedObjectContext
+            ) async -> StoredEntries? {
+                await context.perform {
+                    let carbRequest = CarbEntryStored.fetchRequest()
+                    carbRequest.predicate = NSPredicate(
+                        format: "isFPU == NO AND date == %@ AND carbs == %lf",
+                        date as NSDate, Double(truncating: carbs as NSDecimalNumber)
+                    )
+                    var counts = StoredEntries(carbs: 0, externalInsulin: 0, carbEquivalents: 0)
+                    do {
+                        counts.carbs = try context.count(for: carbRequest)
+                        if let externalInsulin {
+                            let request = PumpEventStored.fetchRequest()
+                            request.predicate = NSPredicate(
+                                format: "timestamp == %@ AND bolus.isExternal == YES AND bolus.amount == %@",
+                                date as NSDate, externalInsulin as NSDecimalNumber
+                            )
+                            counts.externalInsulin = try context.count(for: request)
+                        }
+                        if let fpuID {
+                            let request = CarbEntryStored.fetchRequest()
+                            request.predicate = NSPredicate(format: "isFPU == YES AND fpuID == %@", fpuID as CVarArg)
+                            counts.carbEquivalents = try context.count(for: request)
+                        }
+                        return counts
+                    } catch {
+                        return nil
+                    }
+                }
+            }
+        }
+
+        /// The parts of the phone the way back touches; tests put their own in.
+        struct Device {
+            var open: @MainActor(URL) -> Void
+            var isAppActive: @MainActor() -> Bool
+            /// A sheet or an alert of any window, also one the router does not know.
+            var isAnythingPresented: @MainActor() -> Bool
+            var makeContext: () -> NSManagedObjectContext
+
+            static let live = Device(
+                open: { UIApplication.shared.open($0) },
+                isAppActive: { UIApplication.shared.applicationState == .active },
+                isAnythingPresented: {
+                    UIApplication.shared.connectedScenes
+                        .compactMap { $0 as? UIWindowScene }
+                        .flatMap(\.windows)
+                        .contains { $0.rootViewController?.presentedViewController != nil }
+                },
+                makeContext: { CoreDataStack.shared.newTaskContext() }
+            )
+        }
+
+        /// Alerts of the pump or a bolus keep Trio in front. Glucose, sensor and loop
+        /// alerts do not: the person hears of them anyway (decision of 17.12.2026).
+        static func concernsPump(_ alert: LoopKit.Alert.Identifier, pump: String?) -> Bool {
+            if alert.managerIdentifier == "trio.aps" {
+                let others: [TrioAlertCategory] = [
+                    .notLooping, .algorithmError, .glucoseDataStale, .sensorFailure, .commsTransient
+                ]
+                return !alert.alertIdentifier.hasPrefix("loop.notActive")
+                    && !others.contains { $0.alertIdentifier == alert.alertIdentifier }
+            }
+            guard let pump else { return false }
+            // A pod fault comes from "Omni:pumpFault".
+            return alert.managerIdentifier == pump || alert.managerIdentifier.hasPrefix(pump + ":")
+        }
+
         struct Facts {
-            /// The sheet's carbs were proposed by the KH app (also when edited since).
-            var cameFromPrefill: Bool
             /// This sheet has switched before.
             var hasReturned: Bool
-            /// Carbs were part of the treatment; fat or protein alone is none of ours.
-            var carbsEntered: Bool
-            /// The carb entry was read back from the store.
-            var carbsStored: Bool
-            /// When the pump accepted the bolus, or when external insulin or carbs without
-            /// insulin were saved; nil while refused, failed or unknown.
+            /// Everything entered was read back from the store.
+            var entriesStored: Bool
             var confirmedAt: Date?
-            /// The person started to cancel the bolus.
-            var cancelStarted: Bool
-            /// The sheet shows an error.
+            /// Somebody asked to cancel a bolus since the press, anywhere in Trio.
+            var cancelRequested: Bool
+            /// The sheet shows an error, or Trio an alert of the pump (`concernsPump`).
             var alertShown: Bool
-            /// Nothing but this sheet, or no sheet at all, is on the screen.
+            /// No sheet is open, not even one that is just closing.
             var screenIsFree: Bool
             var appIsActive: Bool
         }
 
         static func shouldOpen(_ facts: Facts, now: Date) -> Bool {
-            guard facts.cameFromPrefill, !facts.hasReturned else { return false }
-            guard facts.carbsEntered, facts.carbsStored, let confirmedAt = facts.confirmedAt else { return false }
-            guard !facts.cancelStarted, !facts.alertShown, facts.screenIsFree, facts.appIsActive else { return false }
+            guard !facts.hasReturned, facts.entriesStored, !facts.cancelRequested, !facts.alertShown,
+                  facts.screenIsFree, facts.appIsActive,
+                  let confirmedAt = facts.confirmedAt
+            else { return false }
             return (0 ... maxDelay).contains(now.timeIntervalSince(confirmedAt))
         }
     }

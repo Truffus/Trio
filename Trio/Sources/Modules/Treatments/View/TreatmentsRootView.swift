@@ -557,6 +557,31 @@ extension Treatments {
             } message: {
                 Text("\(state.determinationFailureMessage)")
             }
+            .alert(
+                rejectedPrefillTitle,
+                isPresented: Binding(
+                    get: { state.rejectedPrefill != nil },
+                    set: { if !$0 { state.rejectedPrefill = nil } }
+                ),
+                presenting: state.rejectedPrefill
+            ) { _ in
+                Button("OK", role: .cancel) {}
+            } message: { rejection in
+                if rejection.isSent {
+                    Text(
+                        "The last entry is still open in Trio. Please check first whether it was saved. Then close this window and send again from the KH app."
+                    )
+                } else {
+                    Text(
+                        "Something is already entered here. Please finish it, or close this window and send again from the KH app."
+                    )
+                }
+            }
+        }
+
+        private var rejectedPrefillTitle: Text {
+            let grams = mealFormatter.string(from: (state.rejectedPrefill?.grams ?? 0) as NSDecimalNumber) ?? ""
+            return Text("\(grams) g not taken over")
         }
 
         var progressText: ProgressText {

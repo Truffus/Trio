@@ -1,4 +1,9 @@
+import Combine
+import CoreData
 import Foundation
+import LoopKit
+import LoopKitUI
+import Swinject
 import Testing
 @testable import Trio
 
@@ -211,18 +216,68 @@ import Testing
     }
 }
 
-@Suite("Return to the KH app") struct KHAppReturnTests {
-    private let accepted = Date(timeIntervalSince1970: 1_800_000_000)
+@Suite("Carb Prefill: a value that is not taken over") struct CarbPrefillRejectionTests {
+    private typealias Rejection = Treatments.CarbPrefill.Rejection
 
-    /// Everything confirmed, two seconds after the acceptance; each test spoils one fact.
-    private func opens(after seconds: TimeInterval = 2, _ spoil: (inout Treatments.KHAppReturn.Facts) -> Void = { _ in
-    }) -> Bool {
-        var facts = Treatments.KHAppReturn.Facts(
-            cameFromPrefill: true, hasReturned: false, carbsEntered: true, carbsStored: true,
-            confirmedAt: accepted, cancelStarted: false, alertShown: false, screenIsFree: true, appIsActive: true
+    private func sheet(_ change: (Treatments.StateModel) -> Void = { _ in }) -> Treatments.StateModel {
+        let state = Treatments.StateModel()
+        state.applyPrefill(30)
+        change(state)
+        return state
+    }
+
+    @Test("The button was pressed: told, nothing changes") func afterThePress() {
+        let state = sheet { $0.addButtonPressed = true }
+        #expect(!state.applyPrefillUpdate(45))
+        #expect(state.rejectedPrefill == Rejection(grams: 45, isSent: true))
+        #expect(state.carbs == 30 && state.prefilledCarbs == 30 && state.addButtonPressed)
+        // Even the same number: it may be a new meal.
+        #expect(!state.applyPrefillUpdate(30))
+        #expect(state.rejectedPrefill == Rejection(grams: 30, isSent: true))
+    }
+
+    @Test("Carbs edited or a bolus typed: told, nothing changes") func somethingEntered() {
+        let edited = sheet { $0.carbs = 31 }
+        #expect(!edited.applyPrefillUpdate(45))
+        #expect(edited.rejectedPrefill == Rejection(grams: 45, isSent: false))
+        #expect(edited.carbs == 31)
+
+        let bolus = sheet { $0.amount = 2 }
+        #expect(!bolus.applyPrefillUpdate(45))
+        #expect(bolus.rejectedPrefill == Rejection(grams: 45, isSent: false))
+        #expect(bolus.carbs == 30 && bolus.amount == 2)
+    }
+
+    @Test("The same value as the untouched proposal says nothing") func sameValue() {
+        let state = sheet()
+        #expect(state.applyPrefillUpdate(30))
+        #expect(state.rejectedPrefill == nil)
+        let bolus = sheet { $0.amount = 2 }
+        #expect(!bolus.applyPrefillUpdate(30))
+        #expect(bolus.rejectedPrefill == nil)
+    }
+
+    @Test("A further value replaces the number") func secondURL() {
+        let state = sheet { $0.carbs = 31 }
+        _ = state.applyPrefillUpdate(45)
+        _ = state.applyPrefillUpdate(50)
+        #expect(state.rejectedPrefill == Rejection(grams: 50, isSent: false))
+    }
+}
+
+@Suite("Return to the KH app") struct KHAppReturnTests {
+    private typealias Facts = Treatments.KHAppReturn.Facts
+    private typealias Entries = Treatments.KHAppReturn.StoredEntries
+    private let confirmed = Date(timeIntervalSince1970: 1_800_000_000)
+
+    /// Everything confirmed two seconds ago; each test spoils one fact.
+    private func opens(after seconds: TimeInterval = 2, _ spoil: (inout Facts) -> Void = { _ in }) -> Bool {
+        var facts = Facts(
+            hasReturned: false, entriesStored: true, confirmedAt: confirmed, cancelRequested: false,
+            alertShown: false, screenIsFree: true, appIsActive: true
         )
         spoil(&facts)
-        return Treatments.KHAppReturn.shouldOpen(facts, now: accepted.addingTimeInterval(seconds))
+        return Treatments.KHAppReturn.shouldOpen(facts, now: confirmed.addingTimeInterval(seconds))
     }
 
     @Test("Opens when the whole treatment is confirmed") func opensWhenConfirmed() {
@@ -234,18 +289,16 @@ import Testing
     }
 
     @Test("Stays in Trio when any single fact is missing") func staysOtherwise() {
-        #expect(!opens { $0.cameFromPrefill = false })
         #expect(!opens { $0.hasReturned = true })
-        #expect(!opens { $0.carbsEntered = false })
-        #expect(!opens { $0.carbsStored = false })
+        #expect(!opens { $0.entriesStored = false })
         #expect(!opens { $0.confirmedAt = nil })
-        #expect(!opens { $0.cancelStarted = true })
+        #expect(!opens { $0.cancelRequested = true })
         #expect(!opens { $0.alertShown = true })
         #expect(!opens { $0.screenIsFree = false })
         #expect(!opens { $0.appIsActive = false })
     }
 
-    @Test("Stays in Trio more than 10 s after the acceptance") func staysWhenLate() {
+    @Test("Stays in Trio when it comes too late") func staysWhenLate() {
         #expect(opens(after: 0))
         #expect(opens(after: 10))
         #expect(!opens(after: 10.1))
@@ -253,23 +306,319 @@ import Testing
         #expect(!opens(after: -1))
     }
 
-    @Test("An accepted bolus does not confirm the next treatment of the same sheet") func secondTreatmentStartsUnconfirmed() {
-        var treatment = Treatments.KHAppReturn.Treatment()
-        let first = treatment.id
-        treatment.confirm(first, at: accepted)
-        treatment.cancelStarted = true
-        #expect(treatment.confirmedAt == accepted)
-
-        // The button again: this bolus is refused, so nothing confirms it.
-        treatment = Treatments.KHAppReturn.Treatment()
-        #expect(treatment.confirmedAt == nil)
-        #expect(!treatment.cancelStarted)
-        #expect(!opens { $0.confirmedAt = treatment.confirmedAt })
-
-        // A late report of the first one changes nothing.
-        treatment.confirm(first, at: accepted)
-        #expect(treatment.confirmedAt == nil)
-        treatment.confirm(treatment.id, at: accepted)
-        #expect(opens { $0.confirmedAt = treatment.confirmedAt })
+    @Test("Exactly one new entry of each entered kind counts as stored") func storedEntries() {
+        let before = Entries(carbs: 1, externalInsulin: 2, carbEquivalents: 0)
+        func stored(_ after: Entries, external: Bool = false, fatOrProtein: Bool = false) -> Bool {
+            after.holdsPress(since: before, externalInsulin: external, fatOrProtein: fatOrProtein)
+        }
+        #expect(stored(Entries(carbs: 2, externalInsulin: 2, carbEquivalents: 0)))
+        #expect(!stored(Entries(carbs: 1, externalInsulin: 2, carbEquivalents: 0)))
+        #expect(!stored(Entries(carbs: 3, externalInsulin: 2, carbEquivalents: 0)))
+        #expect(!stored(Entries(carbs: 2, externalInsulin: 2, carbEquivalents: 0), external: true))
+        #expect(stored(Entries(carbs: 2, externalInsulin: 3, carbEquivalents: 0), external: true))
+        #expect(!stored(Entries(carbs: 2, externalInsulin: 4, carbEquivalents: 0), external: true))
+        #expect(!stored(Entries(carbs: 2, externalInsulin: 2, carbEquivalents: 0), fatOrProtein: true))
+        #expect(stored(Entries(carbs: 2, externalInsulin: 2, carbEquivalents: 2), fatOrProtein: true))
     }
+}
+
+// MARK: - The wiring in the state model
+
+/// The real state model, storages and an SQLite store; the pump, the unlocking and
+/// the phone are stand-ins.
+@Suite("Return to the KH app: treatments", .serialized, .timeLimit(.minutes(2)))
+@MainActor struct KHAppReturnWiringTests {
+    private let stack: CoreDataStack
+    private let state = Treatments.StateModel()
+    private let aps = FakeAPSManager()
+    private let phone = FakePhone()
+    private let scheduler: TrioModalAlertScheduler
+
+    init() async throws {
+        let stack = try await CoreDataStack.createForTests()
+        self.stack = stack
+        let resolver = Assembler([
+            StorageAssembly(), ServiceAssembly(), APSAssembly(), NetworkAssembly(), UIAssembly(),
+            SecurityAssembly(), TestAssembly(testContext: stack.newTaskContext())
+        ]).resolver
+        // Set before the resolver: an injected property keeps what it already has.
+        state.apsManager = aps
+        state.unlockmanager = FakeUnlock()
+        state.resolver = resolver
+        scheduler = resolver.resolve(TrioAlertManager.self)!.modalScheduler
+        let phone = phone
+        state.khAppReturnDevice = Treatments.KHAppReturn.Device(
+            open: { phone.opened.append($0) },
+            isAppActive: { phone.isActive },
+            isAnythingPresented: { phone.isCovered },
+            makeContext: { stack.newTaskContext() }
+        )
+        state.maxCarbs = 250
+        state.maxFat = 250
+        state.maxProtein = 250
+        state.maxBolus = 10
+        state.applyPrefill(45)
+
+        let reading = GlucoseStored(context: stack.persistentContainer.viewContext)
+        reading.date = Date()
+        state.glucoseFromPersistence = [reading]
+
+        state.router.mainModalScreen.send(.treatmentView(prefillCarbs: 45))
+        // Trio closes the sheet when the determination arrives.
+        let router = state.router!
+        aps.onDetermination = { router.mainModalScreen.send(nil) }
+    }
+
+    /// Presses the button and waits until the treatment has surely come to its end.
+    private func press(seconds: Double = 2) async throws {
+        state.invokeTreatmentsTask()
+        try await Task.sleep(for: .seconds(seconds))
+    }
+
+    private var returned: Bool { phone.opened == [Treatments.KHAppReturn.url] }
+
+    private func count(_ entity: String) async throws -> Int {
+        let context = stack.newTaskContext()
+        return try await context.perform { try context.count(for: NSFetchRequest<NSManagedObject>(entityName: entity)) }
+    }
+
+    @Test("Accepted bolus: back, once") func accepted() async throws {
+        state.amount = 1.35
+        try await press()
+        #expect(aps.boluses == [1.35])
+        #expect(returned)
+    }
+
+    @Test("Refused bolus: stays") func refused() async throws {
+        state.amount = 1
+        aps.accepts = false
+        try await press()
+        #expect(aps.boluses == [1])
+        #expect(phone.opened.isEmpty)
+    }
+
+    @Test("Accepted, then refused from the same sheet: stays") func acceptedThenRefused() async throws {
+        state.amount = 1
+        phone.isCovered = true // the first one stays because of this
+        try await press()
+        #expect(phone.opened.isEmpty)
+        phone.isCovered = false
+        state.router.mainModalScreen.send(.treatmentView(prefillCarbs: 45))
+        aps.accepts = false
+        try await press()
+        #expect(aps.boluses.count == 2)
+        #expect(phone.opened.isEmpty)
+    }
+
+    @Test("Authentication cancelled: no bolus, stays") func notUnlocked() async throws {
+        state.unlockmanager = FakeUnlock(fails: true)
+        state.amount = 1
+        try await press()
+        #expect(aps.boluses.isEmpty)
+        #expect(phone.opened.isEmpty)
+    }
+
+    @Test(
+        "Cancelled in the sheet or anywhere else: stays",
+        arguments: [true, false]
+    ) func cancelled(inSheet: Bool) async throws {
+        state.amount = 1
+        let (state, aps) = (state, aps)
+        aps.duringBolus = {
+            if inSheet { state.cancelBolus() } else { await aps.cancelBolus(nil) }
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        try await press()
+        #expect(phone.opened.isEmpty)
+    }
+
+    @Test("A cancel before the press says nothing about it") func cancelledEarlier() async throws {
+        await aps.cancelBolus(nil)
+        state.amount = 1
+        try await press()
+        #expect(returned)
+    }
+
+    @Test("Only alerts of the pump or a bolus keep Trio in front", arguments: [
+        ("trio.aps", "bolusFailed", true), ("trio.aps", "deliveryUncertain", true),
+        ("trio.aps", "loop.notActive.w1", false), ("Trio", "glucose.low.1", false), ("Trio", "glucose.urgentLow.1", false)
+    ]) func alertActive(manager: String, identifier: String, stays: Bool) async throws {
+        let content = LoopKit.Alert.Content(title: "T", body: "B", acknowledgeActionButtonLabel: "OK")
+        scheduler.seedForTesting([LoopKit.Alert(
+            identifier: LoopKit.Alert.Identifier(managerIdentifier: manager, alertIdentifier: identifier),
+            foregroundContent: content, backgroundContent: content, trigger: .immediate,
+            interruptionLevel: .timeSensitive, sound: nil
+        )])
+        state.amount = 1
+        try await press()
+        #expect(returned == !stays)
+    }
+
+    @Test("The pump's own alerts are known by its identifier") func pumpAlerts() {
+        func concerns(_ manager: String) -> Bool {
+            Treatments.KHAppReturn.concernsPump(
+                LoopKit.Alert.Identifier(managerIdentifier: manager, alertIdentifier: "x"), pump: "Omni"
+            )
+        }
+        #expect(concerns("Omni"))
+        #expect(concerns("Omni:pumpFault"))
+        #expect(!concerns("LibreLoop"))
+        #expect(!concerns("Trio"))
+    }
+
+    @Test("The sheet never closes: stays") func sheetStuck() async throws {
+        aps.onDetermination = {}
+        state.amount = 1
+        try await press(seconds: 3)
+        #expect(phone.opened.isEmpty)
+    }
+
+    @Test("The sheet closed a while before the bolus call ends: back") func loopRunning() async throws {
+        let router = state.router!
+        aps.duringBolus = {
+            router.mainModalScreen.send(nil)
+            try? await Task.sleep(for: .seconds(2))
+        }
+        state.amount = 1
+        try await press(seconds: 4)
+        #expect(returned)
+    }
+
+    @Test("Something covers the screen, or Trio is not in front: stays", arguments: [
+        true,
+        false
+    ]) func coveredOrInactive(covered: Bool) async throws {
+        phone.isCovered = covered
+        phone.isActive = covered
+        state.amount = 1
+        try await press(seconds: 3)
+        #expect(phone.opened.isEmpty)
+    }
+
+    @Test("Two presses at once: stays") func twoPresses() async throws {
+        state.amount = 1
+        state.invokeTreatmentsTask()
+        try await press()
+        #expect(phone.opened.isEmpty)
+    }
+
+    @Test("Without the prefill nothing switches") func withoutPrefill() async throws {
+        state.prefilledCarbs = nil
+        state.amount = 1
+        try await press()
+        #expect(aps.boluses == [1])
+        #expect(phone.opened.isEmpty)
+    }
+
+    @Test("Carbs not stored: stays although the bolus was accepted") func carbsNotStored() async throws {
+        let other = try await CoreDataStack.createForTests()
+        state.khAppReturnDevice.makeContext = { other.newTaskContext() }
+        state.amount = 1
+        try await press()
+        #expect(aps.boluses == [1])
+        #expect(phone.opened.isEmpty)
+    }
+
+    @Test("Carbs alone: back, no bolus") func carbsOnly() async throws {
+        try await press()
+        #expect(aps.boluses.isEmpty)
+        #expect(try await count("CarbEntryStored") == 1)
+        #expect(returned)
+    }
+
+    @Test("Fat or protein alone: stays") func fatOnly() async throws {
+        state.carbs = 0
+        state.fat = 30
+        try await press()
+        #expect(phone.opened.isEmpty)
+    }
+
+    @Test(
+        "Fat with the carbs: back only with stored carb equivalents",
+        arguments: [(Decimal(40), true), (Decimal(1), false)]
+    ) func fatWithCarbs(fat: Decimal, switches: Bool) async throws {
+        state.fat = fat
+        try await press()
+        #expect(returned == switches)
+    }
+
+    @Test("External insulin with decimals is found in the store", arguments: [
+        "0.05",
+        "1.35",
+        "2.7",
+        "10"
+    ]) func external(amount: String) async throws {
+        state.externalInsulin = true
+        state.amount = try #require(Decimal(string: amount))
+        try await press()
+        #expect(aps.boluses.isEmpty)
+        #expect(try await count("BolusStored") == 1)
+        #expect(returned)
+    }
+
+    @Test("External insulin that is not found: stays") func externalNotFound() async throws {
+        state.externalInsulin = true
+        state.amount = 1
+        // Trio stores a future time as now.
+        state.date = Date().addingTimeInterval(600)
+        try await press()
+        #expect(try await count("BolusStored") == 1)
+        #expect(phone.opened.isEmpty)
+    }
+}
+
+@MainActor private final class FakePhone {
+    var opened: [URL] = []
+    var isActive = true
+    var isCovered = false
+}
+
+private struct FakeUnlock: UnlockManager {
+    var fails = false
+    func unlock() async throws -> Bool {
+        if fails { throw CancellationError() }
+        return true
+    }
+}
+
+/// A pump that accepts or refuses; nothing of it leaves the test.
+private final class FakeAPSManager: APSManager, @unchecked Sendable {
+    var accepts = true
+    var boluses: [Double] = []
+    var duringBolus: () async -> Void = {}
+    var onDetermination: () -> Void = {}
+
+    func enactBolus(amount: Double, isSMB _: Bool, callback: ((Bool, String) -> Void)?) async {
+        boluses.append(amount)
+        callback?(accepts, "")
+        await duringBolus()
+        onDetermination()
+    }
+
+    func determineBasalSync() async throws { onDetermination() }
+    func cancelBolus(_: ((Bool, String) -> Void)?) async { bolusCancelRequestedAt.send(Date()) }
+
+    let bolusCancelRequestedAt = CurrentValueSubject<Date?, Never>(nil)
+    var pumpManager: PumpManagerUI?
+    var bluetoothManager: BluetoothStateManager? { nil }
+    let pumpDisplayState = CurrentValueSubject<PumpDisplayState?, Never>(nil)
+    let pumpName = CurrentValueSubject<String, Never>("")
+    let isLooping = CurrentValueSubject<Bool, Never>(false)
+    var lastLoopDate: Date { .distantPast }
+    let lastLoopDateSubject = PassthroughSubject<Date, Never>()
+    let bolusProgress = CurrentValueSubject<Decimal?, Never>(nil)
+    let pumpExpiresAtDate = CurrentValueSubject<Date?, Never>(nil)
+    let pumpActivatedAtDate = CurrentValueSubject<Date?, Never>(nil)
+    var isManualTempBasal: Bool { false }
+    var isScheduledBasal: Bool? { nil }
+    var isSuspended: Bool { false }
+    let lastError = CurrentValueSubject<Error?, Never>(nil)
+    let iobFileDidUpdate = PassthroughSubject<Void, Never>()
+    func heartbeat(date _: Date) {}
+    func markNextLoopUserInitiated() {}
+    func determineBasal() async throws {}
+    func roundBolus(amount: Decimal) -> Decimal { amount }
+    func simulateDetermineBasal(
+        simulatedCarbsAmount _: Decimal, simulatedBolusAmount _: Decimal, simulatedCarbsDate _: Date?
+    ) async -> Determination? { nil }
 }

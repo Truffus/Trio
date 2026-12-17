@@ -4,6 +4,7 @@ import Foundation
 import LocalAuthentication
 import LoopKit
 import Observation
+import os
 import SwiftUI
 import Swinject
 
@@ -19,6 +20,7 @@ extension Treatments {
         @ObservationIgnored @Injected() var glucoseStorage: GlucoseStorage!
         @ObservationIgnored @Injected() var determinationStorage: DeterminationStorage!
         @ObservationIgnored @Injected() var bolusCalculationManager: BolusCalculationManager!
+        @ObservationIgnored @Injected() var alertManager: TrioAlertManager!
 
         var lowGlucose: Decimal = 70
         var highGlucose: Decimal = 180
@@ -117,9 +119,15 @@ extension Treatments {
         /// sheet is already open. Replaces the prefill only while the sheet still
         /// holds an untouched one — the user has not edited the carb field, typed a
         /// bolus, or started a determination — and returns whether it applied.
+        /// Otherwise nothing in the sheet changes and `rejectedPrefill` tells the user.
         /// Like `applyPrefill`, it never stores, calculates, or boluses anything.
         func applyPrefillUpdate(_ grams: Decimal) -> Bool {
-            guard showsPrefillHint, amount == 0, !addButtonPressed, !isAwaitingDeterminationResult else {
+            let isSent = addButtonPressed || isAwaitingDeterminationResult
+            guard showsPrefillHint, amount == 0, !isSent else {
+                // The same meal sent twice: its value is on the screen already.
+                if isSent || !showsPrefillHint || carbs != grams {
+                    rejectedPrefill = CarbPrefill.Rejection(grams: grams, isSent: isSent)
+                }
                 return false
             }
             applyPrefill(grams)
@@ -129,9 +137,13 @@ extension Treatments {
             return true
         }
 
-        /// The treatment of the last button press, for the way back to the KH app.
-        @ObservationIgnored private var treatment = KHAppReturn.Treatment()
-        @ObservationIgnored private var hasReturnedToKHApp = false
+        /// The last value from the KH app this sheet did not take over, for the alert.
+        var rejectedPrefill: CarbPrefill.Rejection?
+
+        /// The last button press, for the way back to the KH app; nil when it cannot lead there.
+        @ObservationIgnored @MainActor private var currentPress: KHAppReturn.Press?
+        @ObservationIgnored var khAppReturnDevice = KHAppReturn.Device.live
+        @ObservationIgnored @MainActor private var hasReturnedToKHApp = false
 
         var date = Date()
         let defaultDate = Date()
@@ -337,7 +349,6 @@ extension Treatments {
         }
 
         func cancelBolus() {
-            treatment.cancelStarted = true
             Task {
                 await apsManager.cancelBolus(nil)
                 try? await apsManager.determineBasalSync()
@@ -533,31 +544,29 @@ extension Treatments {
         func invokeTreatmentsTask() {
             Task {
                 debug(.bolusState, "invokeTreatmentsTask fired")
-                await MainActor.run {
+                let press = await MainActor.run {
                     self.addButtonPressed = true
-                    self.treatment = KHAppReturn.Treatment()
+                    self.currentPress = self.makePress()
+                    return self.currentPress
                 }
-                let treatmentId = treatment.id
-                let carbsStoredBefore = await countOfStoredCarbs(min(carbs, maxCarbs), date: date)
-                let externalStoredBefore = externalInsulin && amount > 0
-                    ? await countOfStoredExternalInsulin(min(amount, maxExternal), date: date) : nil
+                if let press {
+                    let before = await storedEntries(of: press)
+                    await MainActor.run { press.storedBefore = before }
+                }
                 let isInsulinGiven = amount > 0
                 let isCarbsPresent = carbs > 0
                 let isFatPresent = fat > 0
                 let isProteinPresent = protein > 0
 
                 if isCarbsPresent || isFatPresent || isProteinPresent {
-                    await saveMeal()
+                    await saveMeal(for: press)
                 }
-                // The entry as saved: saveMeal clamps the carbs, and the sheet stays editable.
-                let savedCarbs = isCarbsPresent ? carbs : 0
-                let savedDate = date
 
                 if isInsulinGiven {
-                    await handleInsulin(isExternal: externalInsulin)
+                    await handleInsulin(isExternal: externalInsulin, for: press)
                 } else {
                     hideModal()
-                    await returnToKHApp(treatmentId, carbs: savedCarbs, date: savedDate, storedBefore: carbsStoredBefore)
+                    await returnToKHApp(press)
                     return
                 }
 
@@ -576,122 +585,86 @@ extension Treatments {
                     return hideModal()
                 }
 
-                if externalInsulin {
-                    // Saved without a report, like the carbs: only a new entry in the store counts.
-                    guard let before = externalStoredBefore,
-                          let now = await countOfStoredExternalInsulin(amount, date: savedDate),
-                          now > before
-                    else { return }
-                }
-                await returnToKHApp(treatmentId, carbs: savedCarbs, date: savedDate, storedBefore: carbsStoredBefore)
+                await returnToKHApp(press)
             }
         }
 
         // MARK: - Return to the KH app
 
+        /// The press as entered, with the limits of the saving applied. nil when it
+        /// cannot lead back to the KH app: not its carbs, or no carbs at all.
+        @MainActor private func makePress() -> KHAppReturn.Press? {
+            guard prefilledCarbs != nil, carbs > 0 else { return nil }
+            return KHAppReturn.Press(
+                carbs: min(carbs, maxCarbs),
+                date: date,
+                isInsulinGiven: amount > 0,
+                externalInsulin: externalInsulin && amount > 0 ? min(amount, maxExternal) : nil,
+                hasFatOrProtein: fat > 0 || protein > 0
+            )
+        }
+
+        private func storedEntries(of press: KHAppReturn.Press) async -> KHAppReturn.StoredEntries? {
+            let context = khAppReturnDevice.makeContext()
+            context.name = "khAppReturnStoredEntries"
+            return await KHAppReturn.StoredEntries.count(
+                carbs: press.carbs, date: press.date, externalInsulin: press.externalInsulin,
+                fpuID: press.fpuID, in: context
+            )
+        }
+
         /// Opens the KH app when the whole treatment is confirmed (`KHAppReturn`).
         /// Runs last: the bolus, the determination and the sheet's closing do not
         /// wait for it. Without the KH app on the phone nothing happens.
-        private func returnToKHApp(_ treatmentId: UUID, carbs: Decimal, date: Date, storedBefore: Int?) async {
-            guard prefilledCarbs != nil, carbs > 0, let storedBefore,
-                  let storedNow = await countOfStoredCarbs(carbs, date: date)
+        @MainActor private func returnToKHApp(_ press: KHAppReturn.Press?) async {
+            guard let press, press.confirmedAt != nil, let before = press.storedBefore,
+                  let after = await storedEntries(of: press)
             else { return }
 
             // The sheet may be closing right now: give it up to a second.
-            for _ in 0 ..< 10 {
-                if await MainActor.run(body: { screenIsFree }) { break }
+            for _ in 0 ..< 10 where !screenIsFree {
                 try? await Task.sleep(for: .milliseconds(100))
             }
 
-            await MainActor.run {
-                // The button was pressed again meanwhile: that treatment decides.
-                guard treatment.id == treatmentId else { return }
-                let facts = KHAppReturn.Facts(
-                    cameFromPrefill: prefilledCarbs != nil,
-                    hasReturned: hasReturnedToKHApp,
-                    carbsEntered: carbs > 0,
-                    carbsStored: storedNow > storedBefore,
-                    confirmedAt: treatment.confirmedAt,
-                    cancelStarted: treatment.cancelStarted,
-                    alertShown: showDeterminationFailureAlert,
-                    screenIsFree: screenIsFree,
-                    appIsActive: UIApplication.shared.applicationState == .active
-                )
-                guard KHAppReturn.shouldOpen(facts, now: Date()) else {
-                    debug(.bolusState, "Staying in Trio after a KH app treatment: \(facts)")
-                    return
-                }
-                hasReturnedToKHApp = true
-                UIApplication.shared.open(KHAppReturn.url)
+            // The button was pressed again meanwhile: that press decides.
+            guard currentPress === press else { return }
+            let pump = apsManager.pumpManager?.pluginIdentifier
+            let pumpAlert = alertManager.modalScheduler.active
+                .contains { KHAppReturn.concernsPump($0.identifier, pump: pump) }
+            let facts = KHAppReturn.Facts(
+                hasReturned: hasReturnedToKHApp,
+                entriesStored: after.holdsPress(
+                    since: before, externalInsulin: press.externalInsulin != nil, fatOrProtein: press.hasFatOrProtein
+                ),
+                confirmedAt: press.confirmedAt,
+                cancelRequested: apsManager.bolusCancelRequestedAt.value.map { $0 >= press.startedAt } ?? false,
+                alertShown: showDeterminationFailureAlert || pumpAlert,
+                screenIsFree: screenIsFree,
+                appIsActive: khAppReturnDevice.isAppActive()
+            )
+            guard KHAppReturn.shouldOpen(facts, now: Date()) else {
+                debug(.bolusState, "Staying in Trio after a KH app treatment: \(facts)")
+                return
             }
+            hasReturnedToKHApp = true
+            khAppReturnDevice.open(KHAppReturn.url)
         }
 
-        /// Saving reports no failure, so the entries of this date and amount are
-        /// counted before and after it, in a context of its own that sees the store
-        /// only. nil: not a treatment of the KH app, or not readable.
-        private func countOfStoredCarbs(_ carbs: Decimal, date: Date) async -> Int? {
-            guard prefilledCarbs != nil else { return nil }
-            let context = CoreDataStack.shared.newTaskContext()
-            context.name = "countOfStoredCarbs"
-            return await context.perform {
-                let request = CarbEntryStored.fetchRequest()
-                request.predicate = NSPredicate(
-                    format: "isFPU == NO AND date == %@ AND carbs == %lf",
-                    date as NSDate, Double(truncating: carbs as NSDecimalNumber)
-                )
-                return try? context.count(for: request)
-            }
-        }
-
-        /// The same count for external insulin of this time and amount.
-        private func countOfStoredExternalInsulin(_ amount: Decimal, date: Date) async -> Int? {
-            guard prefilledCarbs != nil else { return nil }
-            let context = CoreDataStack.shared.newTaskContext()
-            context.name = "countOfStoredExternalInsulin"
-            return await context.perform {
-                let request = PumpEventStored.fetchRequest()
-                request.predicate = NSPredicate(
-                    format: "timestamp == %@ AND bolus.isExternal == YES AND bolus.amount == %@",
-                    date as NSDate, amount as NSDecimalNumber
-                )
-                return try? context.count(for: request)
-            }
-        }
-
-        /// True while nothing covers this sheet, or no sheet is open any more. A
-        /// presented controller that is not the router's sheet (an alert, a local
-        /// sheet) counts as covering.
+        /// Neither the router nor a view has a sheet or an alert open.
         @MainActor private var screenIsFree: Bool {
-            guard router.mainSecondaryModalView.value == nil else { return false }
-            let ownSheets: Int
-            switch router.mainModalScreen.value {
-            case nil: ownSheets = 0
-            case .treatmentView where isActive: ownSheets = 1
-            case .some: return false
-            }
-            return UIApplication.shared.connectedScenes
-                .compactMap { $0 as? UIWindowScene }
-                .flatMap(\.windows)
-                .allSatisfy { window in
-                    var presented = 0
-                    var controller = window.rootViewController?.presentedViewController
-                    while let current = controller {
-                        if !current.isBeingDismissed { presented += 1 }
-                        controller = current.presentedViewController
-                    }
-                    return presented <= ownSheets
-                }
+            router.mainModalScreen.value == nil && router.mainSecondaryModalView.value == nil
+                && !khAppReturnDevice.isAnythingPresented()
         }
 
         // MARK: - Insulin
 
-        private func handleInsulin(isExternal: Bool) async {
+        private func handleInsulin(isExternal: Bool, for press: KHAppReturn.Press?) async {
             debug(.bolusState, "handleInsulin fired")
 
             if !isExternal {
-                await addPumpInsulin()
+                await addPumpInsulin(for: press)
             } else {
-                await addExternalInsulin()
+                await addExternalInsulin(for: press)
             }
         }
 
@@ -780,14 +753,13 @@ extension Treatments {
             }
         }
 
-        func addPumpInsulin() async {
+        func addPumpInsulin(for press: KHAppReturn.Press? = nil) async {
             guard amount > 0 else {
                 showModal(for: nil)
                 return
             }
 
             let maxAmount = Double(min(amount, maxBolus))
-            let treatmentId = treatment.id
 
             do {
                 let authenticated = try await unlockmanager.unlock()
@@ -796,9 +768,12 @@ extension Treatments {
                     await MainActor.run {
                         self.isAwaitingDeterminationResult = true
                     }
-                    await apsManager.enactBolus(amount: maxAmount, isSMB: false) { [weak self] accepted, _ in
-                        if accepted { self?.treatment.confirm(treatmentId, at: Date()) }
+                    // The callback comes before enactBolus returns, on any thread.
+                    let acceptedAt = OSAllocatedUnfairLock<Date?>(initialState: nil)
+                    await apsManager.enactBolus(amount: maxAmount, isSMB: false) { accepted, _ in
+                        if accepted { acceptedAt.withLock { $0 = Date() } }
                     }
+                    await MainActor.run { press?.confirmedAt = acceptedAt.withLock { $0 } }
                 }
             } catch {
                 debug(.bolusState, "Authentication error for pump bolus: \(error)")
@@ -813,12 +788,11 @@ extension Treatments {
 
         // MARK: - EXTERNAL INSULIN
 
-        func addExternalInsulin() async {
+        func addExternalInsulin(for press: KHAppReturn.Press? = nil) async {
             guard amount > 0 else {
                 showModal(for: nil)
                 return
             }
-            let treatmentId = treatment.id
 
             await MainActor.run {
                 self.amount = min(self.amount, self.maxBolus * 3)
@@ -833,7 +807,7 @@ extension Treatments {
                     }
                     // store external dose to pump history
                     await pumpHistoryStorage.storeExternalInsulinEvent(amount: amount, timestamp: date)
-                    treatment.confirm(treatmentId, at: Date())
+                    await MainActor.run { press?.confirmedAt = Date() }
                     // perform determine basal sync
                     try await apsManager.determineBasalSync()
                 }
@@ -849,7 +823,7 @@ extension Treatments {
 
         // MARK: - Carbs
 
-        func saveMeal() async {
+        func saveMeal(for press: KHAppReturn.Press? = nil) async {
             do {
                 guard carbs > 0 || fat > 0 || protein > 0 else { return }
 
@@ -859,6 +833,9 @@ extension Treatments {
                     self.protein = min(self.protein, self.maxProtein)
                     self.id_ = UUID().uuidString
                 }
+
+                let fpuID = fat > 0 || protein > 0 ? UUID() : nil
+                await MainActor.run { press?.fpuID = fpuID }
 
                 let carbsToStore = [CarbsEntry(
                     id: id_,
@@ -870,12 +847,13 @@ extension Treatments {
                     note: note,
                     enteredBy: CarbsEntry.local,
                     isFPU: false,
-                    fpuID: fat > 0 || protein > 0 ? UUID().uuidString : nil
+                    fpuID: fpuID?.uuidString
                 )]
-                let treatmentId = treatment.id
                 try await carbsStorage.storeCarbs(carbsToStore, areFetchedFromRemote: false)
                 // Without insulin the saved carbs are the whole treatment.
-                if amount <= 0 { treatment.confirm(treatmentId, at: Date()) }
+                await MainActor.run {
+                    if let press, !press.isInsulinGiven { press.confirmedAt = Date() }
+                }
 
                 // only perform determine basal sync if the user doesn't use the pump bolus, otherwise the enact bolus func in the APSManger does a sync
                 if amount <= 0 {

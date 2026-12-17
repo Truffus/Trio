@@ -41,6 +41,8 @@ protocol APSManager {
     func roundBolus(amount: Decimal) -> Decimal
     var lastError: CurrentValueSubject<Error?, Never> { get }
     func cancelBolus(_ callback: ((Bool, String) -> Void)?) async
+    /// When somebody last asked to cancel a bolus, whether or not one was running.
+    var bolusCancelRequestedAt: CurrentValueSubject<Date?, Never> { get }
     var iobFileDidUpdate: PassthroughSubject<Void, Never> { get }
 }
 
@@ -172,6 +174,8 @@ final class BaseAPSManager: APSManager, Injectable {
     let iobFileDidUpdate = PassthroughSubject<Void, Never>()
 
     let bolusProgress = CurrentValueSubject<Decimal?, Never>(nil)
+
+    let bolusCancelRequestedAt = CurrentValueSubject<Date?, Never>(nil)
 
     var pumpDisplayState: CurrentValueSubject<PumpDisplayState?, Never> {
         deviceDataManager.pumpDisplayState
@@ -703,6 +707,7 @@ final class BaseAPSManager: APSManager, Injectable {
     }
 
     func cancelBolus(_ callback: ((Bool, String) -> Void)?) async {
+        bolusCancelRequestedAt.send(Date())
         guard let pump = pumpManager, pump.status.pumpStatus.bolusing else { return }
         debug(.apsManager, "Cancel bolus")
         do {

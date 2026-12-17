@@ -10114,6 +10114,16 @@
         }
       }
     },
+    "%@ g not taken over" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ g nicht übernommen"
+          }
+        }
+      }
+    },
     "%@ insulin" : {
       "comment" : "Accessibility: treatments face",
       "extractionState" : "stale",
@@ -278456,6 +278466,16 @@
         }
       }
     },
+    "Something is already entered here. Please finish it, or close this window and send again from the KH app." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hier ist schon etwas eingetragen. Bitte fertig eingeben oder dieses Fenster schließen und im KH-Rechner noch einmal senden."
+          }
+        }
+      }
+    },
     "Something went wrong while loading your data. Please try again in a few moments." : {
       "localizations" : {
         "bg" : {
@@ -297113,6 +297133,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "半基礎運動目標允許您在運動期間減少基礎胰島素，或在臨時目標設置的情況下趕快進餐時提高基礎胰島素。"
+          }
+        }
+      }
+    },
+    "The last entry is still open in Trio. Please check first whether it was saved. Then close this window and send again from the KH app." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In Trio ist noch die letzte Eingabe offen. Bitte zuerst prüfen, ob sie gespeichert ist. Dann dieses Fenster schließen und im KH-Rechner noch einmal senden."
           }
         }
       }
