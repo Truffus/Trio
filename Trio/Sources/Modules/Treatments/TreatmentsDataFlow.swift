@@ -85,6 +85,45 @@ extension Treatments {
     }
 }
 
+extension Treatments {
+    /// Decides whether Trio goes back to the KH app after a treatment that started
+    /// from its `carbs?value=` URL. Pure, and it fails closed: whatever is unknown
+    /// keeps Trio in front. It only ever opens `url`, which carries no data.
+    enum KHAppReturn {
+        static let url = URL(string: "khcalc://trio-fertig")!
+
+        /// A later switch would surprise the person: they may be doing something else.
+        static let maxDelay: TimeInterval = 10
+
+        struct Facts {
+            /// The sheet's carbs were proposed by the KH app (also when edited since).
+            var cameFromPrefill: Bool
+            /// This sheet has switched before.
+            var hasReturned: Bool
+            /// Carbs were part of the treatment; fat or protein alone is none of ours.
+            var carbsEntered: Bool
+            /// The carb entry was read back from the store.
+            var carbsStored: Bool
+            /// When the insulin was confirmed; nil while refused, failed or unknown.
+            var confirmedAt: Date?
+            /// The person started to cancel the bolus.
+            var cancelStarted: Bool
+            /// The sheet shows an error.
+            var alertShown: Bool
+            /// Nothing but this sheet, or no sheet at all, is on the screen.
+            var screenIsFree: Bool
+            var appIsActive: Bool
+        }
+
+        static func shouldOpen(_ facts: Facts, now: Date) -> Bool {
+            guard facts.cameFromPrefill, !facts.hasReturned else { return false }
+            guard facts.carbsEntered, facts.carbsStored, let confirmedAt = facts.confirmedAt else { return false }
+            guard !facts.cancelStarted, !facts.alertShown, facts.screenIsFree, facts.appIsActive else { return false }
+            return (0 ... maxDelay).contains(now.timeIntervalSince(confirmedAt))
+        }
+    }
+}
+
 protocol TreatmentsProvider: Provider {
     func getPumpSettings() async -> PumpSettings
     func getBasalProfile() async -> [BasalProfileEntry]

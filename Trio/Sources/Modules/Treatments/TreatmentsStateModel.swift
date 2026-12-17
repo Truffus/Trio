@@ -129,6 +129,11 @@ extension Treatments {
             return true
         }
 
+        /// Set when the pump accepted the bolus of this sheet.
+        @ObservationIgnored private var pumpBolusAcceptedAt: Date?
+        @ObservationIgnored private var hasReturnedToKHApp = false
+        @ObservationIgnored private var bolusCancelStarted = false
+
         var date = Date()
         let defaultDate = Date()
 
@@ -333,6 +338,7 @@ extension Treatments {
         }
 
         func cancelBolus() {
+            bolusCancelStarted = true
             Task {
                 await apsManager.cancelBolus(nil)
                 try? await apsManager.determineBasalSync()
@@ -539,6 +545,9 @@ extension Treatments {
                 if isCarbsPresent || isFatPresent || isProteinPresent {
                     await saveMeal()
                 }
+                // The entry as saved: saveMeal clamps the carbs, and the sheet stays editable.
+                let savedCarbs = isCarbsPresent ? carbs : 0
+                let savedDate = date
 
                 if isInsulinGiven {
                     await handleInsulin(isExternal: externalInsulin)
@@ -549,11 +558,11 @@ extension Treatments {
 
                 // If glucose data is stale end the custom loading animation by hiding the modal
                 // Get date on Main thread
-                let date = await MainActor.run {
+                let glucoseDate = await MainActor.run {
                     glucoseFromPersistence.first?.date
                 }
 
-                guard glucoseStorage.isGlucoseDataFresh(date) else {
+                guard glucoseStorage.isGlucoseDataFresh(glucoseDate) else {
                     await MainActor.run {
                         isAwaitingDeterminationResult = false
                         showDeterminationFailureAlert = true
@@ -561,7 +570,85 @@ extension Treatments {
                     }
                     return hideModal()
                 }
+
+                await returnToKHApp(carbs: savedCarbs, date: savedDate, confirmedAt: pumpBolusAcceptedAt)
             }
+        }
+
+        // MARK: - Return to the KH app
+
+        /// Opens the KH app when the whole treatment is confirmed (`KHAppReturn`).
+        /// Runs last: the bolus, the determination and the sheet's closing do not
+        /// wait for it. Without the KH app on the phone nothing happens.
+        private func returnToKHApp(carbs: Decimal, date: Date, confirmedAt: Date?) async {
+            guard prefilledCarbs != nil, carbs > 0, confirmedAt != nil else { return }
+            let carbsStored = await isCarbEntryStored(carbs: carbs, date: date)
+
+            // The sheet may be closing right now: give it up to a second.
+            for _ in 0 ..< 10 {
+                if await MainActor.run(body: { screenIsFree }) { break }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+
+            await MainActor.run {
+                let facts = KHAppReturn.Facts(
+                    cameFromPrefill: prefilledCarbs != nil,
+                    hasReturned: hasReturnedToKHApp,
+                    carbsEntered: carbs > 0,
+                    carbsStored: carbsStored,
+                    confirmedAt: confirmedAt,
+                    cancelStarted: bolusCancelStarted,
+                    alertShown: showDeterminationFailureAlert,
+                    screenIsFree: screenIsFree,
+                    appIsActive: UIApplication.shared.applicationState == .active
+                )
+                guard KHAppReturn.shouldOpen(facts, now: Date()) else {
+                    debug(.bolusState, "Staying in Trio after a KH app treatment: \(facts)")
+                    return
+                }
+                hasReturnedToKHApp = true
+                UIApplication.shared.open(KHAppReturn.url)
+            }
+        }
+
+        /// Saving reports no failure, so the entry is read back, in a context of its
+        /// own that sees the store only. Not found or not readable counts as not stored.
+        private func isCarbEntryStored(carbs: Decimal, date: Date) async -> Bool {
+            let context = CoreDataStack.shared.newTaskContext()
+            context.name = "isCarbEntryStored"
+            return await context.perform {
+                let request = CarbEntryStored.fetchRequest()
+                request.predicate = NSPredicate(
+                    format: "isFPU == NO AND date == %@ AND carbs == %lf",
+                    date as NSDate, Double(truncating: carbs as NSDecimalNumber)
+                )
+                return ((try? context.count(for: request)) ?? 0) > 0
+            }
+        }
+
+        /// True while nothing covers this sheet, or no sheet is open any more. A
+        /// presented controller that is not the router's sheet (an alert, a local
+        /// sheet) counts as covering.
+        @MainActor private var screenIsFree: Bool {
+            guard router.mainSecondaryModalView.value == nil else { return false }
+            let ownSheets: Int
+            switch router.mainModalScreen.value {
+            case nil: ownSheets = 0
+            case .treatmentView where isActive: ownSheets = 1
+            case .some: return false
+            }
+            return UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+                .flatMap(\.windows)
+                .allSatisfy { window in
+                    var presented = 0
+                    var controller = window.rootViewController?.presentedViewController
+                    while let current = controller {
+                        if !current.isBeingDismissed { presented += 1 }
+                        controller = current.presentedViewController
+                    }
+                    return presented <= ownSheets
+                }
         }
 
         // MARK: - Insulin
@@ -676,7 +763,9 @@ extension Treatments {
                     await MainActor.run {
                         self.isAwaitingDeterminationResult = true
                     }
-                    await apsManager.enactBolus(amount: maxAmount, isSMB: false, callback: nil)
+                    await apsManager.enactBolus(amount: maxAmount, isSMB: false) { [weak self] accepted, _ in
+                        if accepted { self?.pumpBolusAcceptedAt = Date() }
+                    }
                 }
             } catch {
                 debug(.bolusState, "Authentication error for pump bolus: \(error)")

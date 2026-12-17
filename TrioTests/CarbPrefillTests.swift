@@ -210,3 +210,46 @@ import Testing
         #expect(Screen.treatmentView().id == Screen.treatmentView().id)
     }
 }
+
+@Suite("Return to the KH app") struct KHAppReturnTests {
+    private let accepted = Date(timeIntervalSince1970: 1_800_000_000)
+
+    /// Everything confirmed, two seconds after the acceptance; each test spoils one fact.
+    private func opens(after seconds: TimeInterval = 2, _ spoil: (inout Treatments.KHAppReturn.Facts) -> Void = { _ in
+    }) -> Bool {
+        var facts = Treatments.KHAppReturn.Facts(
+            cameFromPrefill: true, hasReturned: false, carbsEntered: true, carbsStored: true,
+            confirmedAt: accepted, cancelStarted: false, alertShown: false, screenIsFree: true, appIsActive: true
+        )
+        spoil(&facts)
+        return Treatments.KHAppReturn.shouldOpen(facts, now: accepted.addingTimeInterval(seconds))
+    }
+
+    @Test("Opens when the whole treatment is confirmed") func opensWhenConfirmed() {
+        #expect(opens())
+    }
+
+    @Test("The URL carries no data") func urlIsFixed() {
+        #expect(Treatments.KHAppReturn.url.absoluteString == "khcalc://trio-fertig")
+    }
+
+    @Test("Stays in Trio when any single fact is missing") func staysOtherwise() {
+        #expect(!opens { $0.cameFromPrefill = false })
+        #expect(!opens { $0.hasReturned = true })
+        #expect(!opens { $0.carbsEntered = false })
+        #expect(!opens { $0.carbsStored = false })
+        #expect(!opens { $0.confirmedAt = nil })
+        #expect(!opens { $0.cancelStarted = true })
+        #expect(!opens { $0.alertShown = true })
+        #expect(!opens { $0.screenIsFree = false })
+        #expect(!opens { $0.appIsActive = false })
+    }
+
+    @Test("Stays in Trio more than 10 s after the acceptance") func staysWhenLate() {
+        #expect(opens(after: 0))
+        #expect(opens(after: 10))
+        #expect(!opens(after: 10.1))
+        // A clock set back is no proof of a recent acceptance.
+        #expect(!opens(after: -1))
+    }
+}
