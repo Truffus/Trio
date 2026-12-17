@@ -400,7 +400,7 @@ import Testing
     @Test("Accepted, then refused from the same sheet: stays") func acceptedThenRefused() async throws {
         state.amount = 1
         phone.isCovered = true // the first one stays because of this
-        try await press()
+        try await press(seconds: 4.5)
         #expect(phone.opened.isEmpty)
         phone.isCovered = false
         state.router.mainModalScreen.send(.treatmentView(prefillCarbs: 45))
@@ -469,7 +469,7 @@ import Testing
     @Test("The sheet never closes: stays") func sheetStuck() async throws {
         aps.onDetermination = {}
         state.amount = 1
-        try await press(seconds: 3)
+        try await press(seconds: 4.5)
         #expect(phone.opened.isEmpty)
     }
 
@@ -491,8 +491,19 @@ import Testing
         phone.isCovered = covered
         phone.isActive = covered
         state.amount = 1
-        try await press(seconds: 3)
+        try await press(seconds: 4.5)
         #expect(phone.opened.isEmpty)
+    }
+
+    @Test("Trio becomes active a second later, after Face ID: back") func activeAfterFaceID() async throws {
+        phone.isActive = false
+        state.amount = 1
+        state.invokeTreatmentsTask()
+        try await Task.sleep(for: .seconds(1.2))
+        #expect(phone.opened.isEmpty)
+        phone.isActive = true
+        try await Task.sleep(for: .seconds(1))
+        #expect(returned)
     }
 
     @Test("Two presses at once: stays") func twoPresses() async throws {

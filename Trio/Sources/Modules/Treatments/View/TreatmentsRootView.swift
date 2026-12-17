@@ -21,6 +21,8 @@ extension Treatments {
         /// a normally opened sheet. Applied once when the sheet appears.
         var prefillCarbs: Decimal? = nil
 
+        /// `state.rejectedPrefill` as the alert shows it.
+        @State private var shownRejection: Treatments.CarbPrefill.Rejection?
         @State var state = StateModel()
 
         @State private var showPresetSheet = false
@@ -557,15 +559,24 @@ extension Treatments {
             } message: {
                 Text("\(state.determinationFailureMessage)")
             }
+            .onChange(of: state.rejectedPrefill) { old, new in
+                guard old != nil, new != nil else {
+                    shownRejection = new
+                    return
+                }
+                // An alert on the screen keeps its old number: show it again.
+                shownRejection = nil
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(500))
+                    shownRejection = state.rejectedPrefill
+                }
+            }
             .alert(
                 rejectedPrefillTitle,
-                isPresented: Binding(
-                    get: { state.rejectedPrefill != nil },
-                    set: { if !$0 { state.rejectedPrefill = nil } }
-                ),
-                presenting: state.rejectedPrefill
+                isPresented: Binding(get: { shownRejection != nil }, set: { if !$0 { shownRejection = nil } }),
+                presenting: shownRejection
             ) { _ in
-                Button("OK", role: .cancel) {}
+                Button("OK", role: .cancel) { state.rejectedPrefill = nil }
             } message: { rejection in
                 if rejection.isSent {
                     Text(
@@ -580,7 +591,7 @@ extension Treatments {
         }
 
         private var rejectedPrefillTitle: Text {
-            let grams = mealFormatter.string(from: (state.rejectedPrefill?.grams ?? 0) as NSDecimalNumber) ?? ""
+            let grams = mealFormatter.string(from: (shownRejection?.grams ?? 0) as NSDecimalNumber) ?? ""
             return Text("\(grams) g not taken over")
         }
 

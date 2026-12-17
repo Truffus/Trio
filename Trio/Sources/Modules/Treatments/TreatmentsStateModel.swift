@@ -621,8 +621,9 @@ extension Treatments {
                   let after = await storedEntries(of: press)
             else { return }
 
-            // The sheet may be closing right now: give it up to a second.
-            for _ in 0 ..< 10 where !screenIsFree {
+            // The sheet may be closing right now, and the Face ID banner keeps Trio
+            // inactive for about a second after it (seen 17.12.2026): wait up to 3 s.
+            for _ in 0 ..< 30 where !screenIsFree || !khAppReturnDevice.isAppActive() {
                 try? await Task.sleep(for: .milliseconds(100))
             }
 
