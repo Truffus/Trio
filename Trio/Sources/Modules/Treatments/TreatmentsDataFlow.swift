@@ -118,7 +118,8 @@ extension Treatments {
             var carbsEntered: Bool
             /// The carb entry was read back from the store.
             var carbsStored: Bool
-            /// When the insulin was confirmed; nil while refused, failed or unknown.
+            /// When the pump accepted the bolus, or when external insulin or carbs without
+            /// insulin were saved; nil while refused, failed or unknown.
             var confirmedAt: Date?
             /// The person started to cancel the bolus.
             var cancelStarted: Bool

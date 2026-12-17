@@ -539,6 +539,8 @@ extension Treatments {
                 }
                 let treatmentId = treatment.id
                 let carbsStoredBefore = await countOfStoredCarbs(min(carbs, maxCarbs), date: date)
+                let externalStoredBefore = externalInsulin && amount > 0
+                    ? await countOfStoredExternalInsulin(min(amount, maxExternal), date: date) : nil
                 let isInsulinGiven = amount > 0
                 let isCarbsPresent = carbs > 0
                 let isFatPresent = fat > 0
@@ -555,6 +557,7 @@ extension Treatments {
                     await handleInsulin(isExternal: externalInsulin)
                 } else {
                     hideModal()
+                    await returnToKHApp(treatmentId, carbs: savedCarbs, date: savedDate, storedBefore: carbsStoredBefore)
                     return
                 }
 
@@ -573,6 +576,13 @@ extension Treatments {
                     return hideModal()
                 }
 
+                if externalInsulin {
+                    // Saved without a report, like the carbs: only a new entry in the store counts.
+                    guard let before = externalStoredBefore,
+                          let now = await countOfStoredExternalInsulin(amount, date: savedDate),
+                          now > before
+                    else { return }
+                }
                 await returnToKHApp(treatmentId, carbs: savedCarbs, date: savedDate, storedBefore: carbsStoredBefore)
             }
         }
@@ -628,6 +638,21 @@ extension Treatments {
                 request.predicate = NSPredicate(
                     format: "isFPU == NO AND date == %@ AND carbs == %lf",
                     date as NSDate, Double(truncating: carbs as NSDecimalNumber)
+                )
+                return try? context.count(for: request)
+            }
+        }
+
+        /// The same count for external insulin of this time and amount.
+        private func countOfStoredExternalInsulin(_ amount: Decimal, date: Date) async -> Int? {
+            guard prefilledCarbs != nil else { return nil }
+            let context = CoreDataStack.shared.newTaskContext()
+            context.name = "countOfStoredExternalInsulin"
+            return await context.perform {
+                let request = PumpEventStored.fetchRequest()
+                request.predicate = NSPredicate(
+                    format: "timestamp == %@ AND bolus.isExternal == YES AND bolus.amount == %@",
+                    date as NSDate, amount as NSDecimalNumber
                 )
                 return try? context.count(for: request)
             }
@@ -793,6 +818,7 @@ extension Treatments {
                 showModal(for: nil)
                 return
             }
+            let treatmentId = treatment.id
 
             await MainActor.run {
                 self.amount = min(self.amount, self.maxBolus * 3)
@@ -807,6 +833,7 @@ extension Treatments {
                     }
                     // store external dose to pump history
                     await pumpHistoryStorage.storeExternalInsulinEvent(amount: amount, timestamp: date)
+                    treatment.confirm(treatmentId, at: Date())
                     // perform determine basal sync
                     try await apsManager.determineBasalSync()
                 }
@@ -845,7 +872,10 @@ extension Treatments {
                     isFPU: false,
                     fpuID: fat > 0 || protein > 0 ? UUID().uuidString : nil
                 )]
+                let treatmentId = treatment.id
                 try await carbsStorage.storeCarbs(carbsToStore, areFetchedFromRemote: false)
+                // Without insulin the saved carbs are the whole treatment.
+                if amount <= 0 { treatment.confirm(treatmentId, at: Date()) }
 
                 // only perform determine basal sync if the user doesn't use the pump bolus, otherwise the enact bolus func in the APSManger does a sync
                 if amount <= 0 {
