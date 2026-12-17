@@ -602,6 +602,21 @@ import Testing
         #expect(state.router.mainModalScreen.value != nil)
     }
 
+    @Test(
+        "Stale glucose after saved external insulin closes the sheet, nothing invites to enter it again"
+    )  func staleGlucoseExternalInsulin() async throws {
+        state.glucoseFromPersistence = []
+        state.externalInsulin = true
+        state.amount = 1
+        aps.determinationFails = true
+        try await press()
+        #expect(try await count("BolusStored") == 1)
+        #expect(try await count("CarbEntryStored") == 1)
+        #expect(state.showDeterminationFailureAlert)
+        #expect(state.router.mainModalScreen.value == nil)
+        #expect(phone.opened.isEmpty)
+    }
+
     @Test("Stale glucose without an error of ours closes the sheet as before") func staleGlucoseCloses() async throws {
         state.glucoseFromPersistence = []
         state.amount = 1
@@ -646,7 +661,7 @@ import Testing
     @Test(
         "Authentication cancelled: no word about carbs that are not ours or not stored",
         arguments: [true, false]
-    )  func notUnlockedWithoutNote(ours: Bool) async throws {
+    ) func notUnlockedWithoutNote(ours: Bool) async throws {
         let other = try await CoreDataStack.createForTests()
         state.unlockmanager = FakeUnlock(fails: true)
         state.amount = 1
@@ -841,6 +856,7 @@ private final class FakeAPSManager: APSManager, @unchecked Sendable {
     var acceptedAt: Date?
     var duringBolus: () async -> Void = {}
     var onDetermination: () -> Void = {}
+    var determinationFails = false
 
     func enactBolus(amount: Double, isSMB _: Bool, callback: ((Bool, String) -> Void)?) async {
         boluses.append(amount)
@@ -850,7 +866,11 @@ private final class FakeAPSManager: APSManager, @unchecked Sendable {
         onDetermination()
     }
 
-    func determineBasalSync() async throws { onDetermination() }
+    func determineBasalSync() async throws {
+        onDetermination()
+        if determinationFails { throw APSError.apsError(message: "Glucose data is stale") }
+    }
+
     func cancelBolus(_: ((Bool, String) -> Void)?) async { bolusCancelRequestedAt.send(Date()) }
 
     let bolusCancelRequestedAt = CurrentValueSubject<Date?, Never>(nil)
