@@ -252,4 +252,24 @@ import Testing
         // A clock set back is no proof of a recent acceptance.
         #expect(!opens(after: -1))
     }
+
+    @Test("An accepted bolus does not confirm the next treatment of the same sheet") func secondTreatmentStartsUnconfirmed() {
+        var treatment = Treatments.KHAppReturn.Treatment()
+        let first = treatment.id
+        treatment.confirm(first, at: accepted)
+        treatment.cancelStarted = true
+        #expect(treatment.confirmedAt == accepted)
+
+        // The button again: this bolus is refused, so nothing confirms it.
+        treatment = Treatments.KHAppReturn.Treatment()
+        #expect(treatment.confirmedAt == nil)
+        #expect(!treatment.cancelStarted)
+        #expect(!opens { $0.confirmedAt = treatment.confirmedAt })
+
+        // A late report of the first one changes nothing.
+        treatment.confirm(first, at: accepted)
+        #expect(treatment.confirmedAt == nil)
+        treatment.confirm(treatment.id, at: accepted)
+        #expect(opens { $0.confirmedAt = treatment.confirmedAt })
+    }
 }

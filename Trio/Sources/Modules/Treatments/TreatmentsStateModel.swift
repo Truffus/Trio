@@ -129,10 +129,9 @@ extension Treatments {
             return true
         }
 
-        /// Set when the pump accepted the bolus of this sheet.
-        @ObservationIgnored private var pumpBolusAcceptedAt: Date?
+        /// The treatment of the last button press, for the way back to the KH app.
+        @ObservationIgnored private var treatment = KHAppReturn.Treatment()
         @ObservationIgnored private var hasReturnedToKHApp = false
-        @ObservationIgnored private var bolusCancelStarted = false
 
         var date = Date()
         let defaultDate = Date()
@@ -338,7 +337,7 @@ extension Treatments {
         }
 
         func cancelBolus() {
-            bolusCancelStarted = true
+            treatment.cancelStarted = true
             Task {
                 await apsManager.cancelBolus(nil)
                 try? await apsManager.determineBasalSync()
@@ -536,7 +535,10 @@ extension Treatments {
                 debug(.bolusState, "invokeTreatmentsTask fired")
                 await MainActor.run {
                     self.addButtonPressed = true
+                    self.treatment = KHAppReturn.Treatment()
                 }
+                let treatmentId = treatment.id
+                let carbsStoredBefore = await countOfStoredCarbs(min(carbs, maxCarbs), date: date)
                 let isInsulinGiven = amount > 0
                 let isCarbsPresent = carbs > 0
                 let isFatPresent = fat > 0
@@ -571,7 +573,7 @@ extension Treatments {
                     return hideModal()
                 }
 
-                await returnToKHApp(carbs: savedCarbs, date: savedDate, confirmedAt: pumpBolusAcceptedAt)
+                await returnToKHApp(treatmentId, carbs: savedCarbs, date: savedDate, storedBefore: carbsStoredBefore)
             }
         }
 
@@ -580,9 +582,10 @@ extension Treatments {
         /// Opens the KH app when the whole treatment is confirmed (`KHAppReturn`).
         /// Runs last: the bolus, the determination and the sheet's closing do not
         /// wait for it. Without the KH app on the phone nothing happens.
-        private func returnToKHApp(carbs: Decimal, date: Date, confirmedAt: Date?) async {
-            guard prefilledCarbs != nil, carbs > 0, confirmedAt != nil else { return }
-            let carbsStored = await isCarbEntryStored(carbs: carbs, date: date)
+        private func returnToKHApp(_ treatmentId: UUID, carbs: Decimal, date: Date, storedBefore: Int?) async {
+            guard prefilledCarbs != nil, carbs > 0, let storedBefore,
+                  let storedNow = await countOfStoredCarbs(carbs, date: date)
+            else { return }
 
             // The sheet may be closing right now: give it up to a second.
             for _ in 0 ..< 10 {
@@ -591,13 +594,15 @@ extension Treatments {
             }
 
             await MainActor.run {
+                // The button was pressed again meanwhile: that treatment decides.
+                guard treatment.id == treatmentId else { return }
                 let facts = KHAppReturn.Facts(
                     cameFromPrefill: prefilledCarbs != nil,
                     hasReturned: hasReturnedToKHApp,
                     carbsEntered: carbs > 0,
-                    carbsStored: carbsStored,
-                    confirmedAt: confirmedAt,
-                    cancelStarted: bolusCancelStarted,
+                    carbsStored: storedNow > storedBefore,
+                    confirmedAt: treatment.confirmedAt,
+                    cancelStarted: treatment.cancelStarted,
                     alertShown: showDeterminationFailureAlert,
                     screenIsFree: screenIsFree,
                     appIsActive: UIApplication.shared.applicationState == .active
@@ -611,18 +616,20 @@ extension Treatments {
             }
         }
 
-        /// Saving reports no failure, so the entry is read back, in a context of its
-        /// own that sees the store only. Not found or not readable counts as not stored.
-        private func isCarbEntryStored(carbs: Decimal, date: Date) async -> Bool {
+        /// Saving reports no failure, so the entries of this date and amount are
+        /// counted before and after it, in a context of its own that sees the store
+        /// only. nil: not a treatment of the KH app, or not readable.
+        private func countOfStoredCarbs(_ carbs: Decimal, date: Date) async -> Int? {
+            guard prefilledCarbs != nil else { return nil }
             let context = CoreDataStack.shared.newTaskContext()
-            context.name = "isCarbEntryStored"
+            context.name = "countOfStoredCarbs"
             return await context.perform {
                 let request = CarbEntryStored.fetchRequest()
                 request.predicate = NSPredicate(
                     format: "isFPU == NO AND date == %@ AND carbs == %lf",
                     date as NSDate, Double(truncating: carbs as NSDecimalNumber)
                 )
-                return ((try? context.count(for: request)) ?? 0) > 0
+                return try? context.count(for: request)
             }
         }
 
@@ -755,6 +762,7 @@ extension Treatments {
             }
 
             let maxAmount = Double(min(amount, maxBolus))
+            let treatmentId = treatment.id
 
             do {
                 let authenticated = try await unlockmanager.unlock()
@@ -764,7 +772,7 @@ extension Treatments {
                         self.isAwaitingDeterminationResult = true
                     }
                     await apsManager.enactBolus(amount: maxAmount, isSMB: false) { [weak self] accepted, _ in
-                        if accepted { self?.pumpBolusAcceptedAt = Date() }
+                        if accepted { self?.treatment.confirm(treatmentId, at: Date()) }
                     }
                 }
             } catch {

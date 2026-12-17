@@ -95,6 +95,20 @@ extension Treatments {
         /// A later switch would surprise the person: they may be doing something else.
         static let maxDelay: TimeInterval = 10
 
+        /// What one press of the treatment button has brought so far. Every press
+        /// starts a new one, and a report that names an older one is dropped: an
+        /// accepted bolus never confirms the next treatment of the same sheet.
+        struct Treatment {
+            let id = UUID()
+            private(set) var confirmedAt: Date?
+            var cancelStarted = false
+
+            mutating func confirm(_ id: UUID, at date: Date) {
+                guard id == self.id else { return }
+                confirmedAt = date
+            }
+        }
+
         struct Facts {
             /// The sheet's carbs were proposed by the KH app (also when edited since).
             var cameFromPrefill: Bool
