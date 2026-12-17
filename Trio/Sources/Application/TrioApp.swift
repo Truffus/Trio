@@ -40,6 +40,7 @@ extension Notification.Name {
     @State private var showLoadingError = false
     @State private var showOnboardingCompletedSplash = false
     @State private var showMigrationError: Bool = false
+    @State private var waitingPrefill = Treatments.CarbPrefill.Waiting()
 
     // Dependencies Assembler
     // contain all dependencies Assemblies
@@ -312,6 +313,7 @@ extension Notification.Name {
             ZStack {
                 if self.showLoadingView {
                     Main.LoadingView(showError: $showLoadingError, retry: retryCoreDataInitialization)
+                        .onOpenURL { waitingPrefill.keep($0, at: Date()) }
                         .onAppear {
                             if self.initState.complete {
                                 Task { @MainActor in
@@ -389,7 +391,12 @@ extension Notification.Name {
             .onChange(of: showLoadingView) { _, isLoading in
                 if !isLoading {
                     presentDevelopmentBranchWarningIfNeeded()
+                    if onboardingManager.shouldShowOnboarding { waitingPrefill.forget() }
+                    useWaitingPrefill()
                 }
+            }
+            .onChange(of: developmentBranchAlerter.isPresented) { _, isPresented in
+                if !isPresented { useWaitingPrefill() }
             }
             // A first-time user is still in onboarding when the loading screen goes away, so the
             // warning is held back there. Raise it as the completion splash gives way to the app.
@@ -529,8 +536,27 @@ extension Notification.Name {
         try await overrideRunDeletion
     }
 
+    /// Uses a prefill URL that came too early, through the same checks as any other.
+    /// While the branch warning is up it keeps waiting; closing that calls this again.
+    private func useWaitingPrefill() {
+        Task { @MainActor in
+            // A closing alert still counts as presented for a moment.
+            try? await Task.sleep(for: .seconds(1))
+            guard !showLoadingView, !developmentBranchAlerter.isPresented,
+                  let url = waitingPrefill.take(now: Date())
+            else { return }
+            handleURL(url)
+        }
+    }
+
     private func handleURL(_ url: URL) {
         let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+
+        // The branch warning covers the app: the value waits until it is closed.
+        if components?.host == "carbs", developmentBranchAlerter.isPresented {
+            waitingPrefill.keep(url, at: Date())
+            return
+        }
 
         switch components?.host {
         case "device-select-resp":

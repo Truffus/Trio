@@ -265,6 +265,42 @@ import Testing
     }
 }
 
+@Suite("Carb Prefill: a URL that came too early") struct CarbPrefillWaitingTests {
+    private let start = Date(timeIntervalSince1970: 1_800_000_000)
+    private let meal = URL(string: "trio://carbs?value=45")!
+
+    @Test("Handed out exactly once, at most 60 s old") func onceAndFresh() {
+        var waiting = Treatments.CarbPrefill.Waiting()
+        #expect(waiting.take(now: start) == nil)
+        waiting.keep(meal, at: start)
+        #expect(waiting.take(now: start.addingTimeInterval(60)) == meal)
+        #expect(waiting.take(now: start.addingTimeInterval(60)) == nil)
+
+        waiting.keep(meal, at: start)
+        #expect(waiting.take(now: start.addingTimeInterval(60.1)) == nil)
+        // Too old is gone for good, also when the clock is set back.
+        #expect(waiting.take(now: start) == nil)
+        waiting.keep(meal, at: start)
+        #expect(waiting.take(now: start.addingTimeInterval(-1)) == nil)
+    }
+
+    @Test("The newest one wins, other URLs change nothing") func newestWins() throws {
+        var waiting = Treatments.CarbPrefill.Waiting()
+        let newer = try #require(URL(string: "trio://carbs?value=52"))
+        waiting.keep(meal, at: start)
+        waiting.keep(newer, at: start.addingTimeInterval(5))
+        waiting.keep(try #require(URL(string: "trio://device-select-resp?x=1")), at: start.addingTimeInterval(6))
+        #expect(waiting.take(now: start.addingTimeInterval(64)) == newer)
+    }
+
+    @Test("Forgotten when onboarding comes") func forgotten() {
+        var waiting = Treatments.CarbPrefill.Waiting()
+        waiting.keep(meal, at: start)
+        waiting.forget()
+        #expect(waiting.take(now: start) == nil)
+    }
+}
+
 @Suite("Return to the KH app") struct KHAppReturnTests {
     private typealias Facts = Treatments.KHAppReturn.Facts
     private typealias Entries = Treatments.KHAppReturn.StoredEntries

@@ -12,6 +12,30 @@ extension Treatments {
     /// Anything outside `range` or not matching the strict shape is ignored (nil),
     /// so no sheet is opened for a malformed or out-of-range request.
     enum CarbPrefill {
+        /// A prefill URL that came while Trio could not show the sheet yet: it was
+        /// still starting, or its branch warning was up. Used once, or forgotten.
+        struct Waiting {
+            /// Older than this, the person is doing something else by now.
+            static let maxAge: TimeInterval = 60
+
+            private var kept: (url: URL, at: Date)?
+
+            /// Keeps the newest prefill URL; any other URL changes nothing.
+            mutating func keep(_ url: URL, at date: Date) {
+                guard URLComponents(url: url, resolvingAgainstBaseURL: false)?.host == "carbs" else { return }
+                kept = (url, date)
+            }
+
+            /// Hands the URL out once, and only while it is fresh.
+            mutating func take(now: Date) -> URL? {
+                defer { kept = nil }
+                guard let kept, (0 ... Self.maxAge).contains(now.timeIntervalSince(kept.at)) else { return nil }
+                return kept.url
+            }
+
+            mutating func forget() { kept = nil }
+        }
+
         /// A value from the KH app that the open sheet did not take over.
         struct Rejection: Equatable {
             let grams: Decimal
