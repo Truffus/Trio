@@ -600,7 +600,7 @@ extension Treatments {
         private func savedEarlierText(_ saved: Treatments.CarbPrefill.SavedEarlier) -> String {
             let grams = mealFormatter.string(from: saved.grams as NSDecimalNumber) ?? ""
             let time = saved.date.formatted(date: .omitted, time: .shortened)
-            return String(localized: "\(grams) g were already saved at \(time).")
+            return String(localized: "\(grams) g are already entered for \(time).")
         }
 
         private var rejectedPrefillTitle: Text {

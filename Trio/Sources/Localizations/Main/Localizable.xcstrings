@@ -10114,22 +10114,22 @@
         }
       }
     },
+    "%@ g are already entered for %@." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ g sind für %2$@ schon eingetragen."
+          }
+        }
+      }
+    },
     "%@ g not taken over" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@ g nicht übernommen"
-          }
-        }
-      }
-    },
-    "%@ g were already saved at %@." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%1$@ g wurden um %2$@ schon gespeichert."
           }
         }
       }

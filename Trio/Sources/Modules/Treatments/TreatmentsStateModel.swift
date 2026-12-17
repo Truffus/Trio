@@ -594,13 +594,16 @@ extension Treatments {
                 }
 
                 guard glucoseStorage.isGlucoseDataFresh(glucoseDate) else {
-                    await MainActor.run {
+                    let errorIsShown = await MainActor.run {
                         isAwaitingDeterminationResult = false
                         // An error shown already says more, e.g. that the carbs are saved.
-                        guard !showDeterminationFailureAlert else { return }
+                        guard !showDeterminationFailureAlert else { return true }
                         showDeterminationFailureAlert = true
                         determinationFailureMessage = "Glucose data is stale"
+                        return false
                     }
+                    // Closing the sheet would take that error away; its OK closes the sheet.
+                    if errorIsShown { return }
                     return hideModal()
                 }
 

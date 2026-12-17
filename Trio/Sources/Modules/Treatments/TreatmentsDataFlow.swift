@@ -50,17 +50,42 @@ extension Treatments {
             }
 
             mutating func forget() { kept = nil }
+
+            /// What to do now with the kept URL.
+            enum Step: Equatable {
+                case use
+                case wait
+                /// Nothing is kept, or it is too old.
+                case end
+            }
+
+            /// `action` is what the URL would do on the current screen. Behind another
+            /// app it only waits: a sheet opened there would surprise the person later.
+            func step(now: Date, appIsActive: Bool, action: (URL) -> Action) -> Step {
+                guard let url = next(now: now) else { return .end }
+                guard appIsActive, action(url) != .wait else { return .wait }
+                return .use
+            }
+
+            /// Forgets a URL that became too old and returns it, for the log.
+            mutating func dropExpired(now: Date) -> URL? {
+                guard let kept, next(now: now) == nil else { return nil }
+                forget()
+                return kept.url
+            }
         }
 
         /// Carbs that Trio saved already, with the grams the KH app proposes now.
         struct SavedEarlier: Equatable {
-            static let maxAge: TimeInterval = 15 * 60
+            /// The time of a meal can be moved, and a sheet can stay open for long.
+            static let maxDistance: TimeInterval = 90 * 60
 
             let grams: Decimal
+            /// The time of the meal.
             let date: Date
 
-            /// Reads the newest such entry of the last 15 minutes; nil when there is
-            /// none or the store is not readable.
+            /// Reads the entry nearest to `now`, up to 90 minutes before or after it;
+            /// nil when there is none or the store is not readable.
             static func find(
                 _ grams: Decimal, now: Date, in context: NSManagedObjectContext
             ) async -> SavedEarlier? {
@@ -69,12 +94,12 @@ extension Treatments {
                     request.predicate = NSPredicate(
                         format: "isFPU == NO AND carbs == %lf AND date >= %@ AND date <= %@",
                         Double(truncating: grams as NSDecimalNumber),
-                        now.addingTimeInterval(-maxAge) as NSDate, now as NSDate
+                        now.addingTimeInterval(-maxDistance) as NSDate, now.addingTimeInterval(maxDistance) as NSDate
                     )
-                    request.sortDescriptors = [NSSortDescriptor(key: "date", ascending: false)]
-                    request.fetchLimit = 1
-                    guard let date = (try? context.fetch(request))?.first?.date else { return nil }
-                    return SavedEarlier(grams: grams, date: date)
+                    let dates = ((try? context.fetch(request)) ?? []).compactMap(\.date)
+                    return dates
+                        .min { abs($0.timeIntervalSince(now)) < abs($1.timeIntervalSince(now)) }
+                        .map { SavedEarlier(grams: grams, date: $0) }
                 }
             }
         }
@@ -87,7 +112,7 @@ extension Treatments {
         }
 
         /// Accepted gram range for a prefill.
-        static let range: ClosedRange<Decimal> = 1...250
+        static let range: ClosedRange<Decimal> = 1 ... 250
 
         /// What `TrioApp.handleURL` should do with a `carbs?value=` deep link, given
         /// the modals currently on screen.

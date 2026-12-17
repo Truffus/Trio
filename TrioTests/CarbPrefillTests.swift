@@ -315,6 +315,42 @@ import Testing
         #expect(waiting.next(now: start.addingTimeInterval(91)) == nil)
     }
 
+    @Test("One step: uses only in front and on a free screen, ends after 60 s") func steps() {
+        var waiting = Treatments.CarbPrefill.Waiting()
+        func step(
+            after seconds: TimeInterval = 5, active: Bool = true, _ action: Treatments.CarbPrefill.Action = .open(45)
+        ) -> Treatments.CarbPrefill.Waiting.Step {
+            waiting.step(now: start.addingTimeInterval(seconds), appIsActive: active) { _ in action }
+        }
+        #expect(step() == .end)
+        waiting.keep(meal, at: start)
+        #expect(step() == .use)
+        #expect(step(.updateOpenSheet(45)) == .use)
+        #expect(step(.wait) == .wait)
+        #expect(step(active: false) == .wait)
+        #expect(step(after: 60) == .use)
+        #expect(step(after: 61) == .end)
+        #expect(step(after: 61, active: false) == .end)
+    }
+
+    @Test("A URL used directly ends the waiting of the kept one") func directUseEndsWaiting() throws {
+        var waiting = Treatments.CarbPrefill.Waiting()
+        waiting.keep(meal, at: start)
+        waiting.arrived(try #require(URL(string: "trio://carbs?value=52")), action: .open(52), at: start)
+        #expect(waiting.step(now: start, appIsActive: true) { _ in .open(45) } == .end)
+        // It did not become too old, so nothing is logged as dropped.
+        #expect(waiting.dropExpired(now: start.addingTimeInterval(61)) == nil)
+    }
+
+    @Test("Dropped once after 60 s, never before") func droppedOnce() {
+        var waiting = Treatments.CarbPrefill.Waiting()
+        waiting.keep(meal, at: start)
+        #expect(waiting.dropExpired(now: start.addingTimeInterval(60)) == nil)
+        #expect(waiting.next(now: start.addingTimeInterval(60)) == meal)
+        #expect(waiting.dropExpired(now: start.addingTimeInterval(61)) == meal)
+        #expect(waiting.dropExpired(now: start.addingTimeInterval(61)) == nil)
+    }
+
     @Test("Forgotten when onboarding comes") func forgotten() {
         var waiting = Treatments.CarbPrefill.Waiting()
         waiting.keep(meal, at: start)
@@ -358,14 +394,18 @@ import Testing
         return abs(date.timeIntervalSince(now) + minutesAgo * 60) < 1
     }
 
-    @Test("Found for 15 minutes; the newest one counts") func found() async throws {
+    @Test("Found up to 90 minutes before and after; the nearest one counts") func found() async throws {
         #expect(await look() == nil)
-        try await save(45, minutesAgo: 16)
+        try await save(45, minutesAgo: 92)
+        try await save(45, minutesAgo: -92)
         #expect(await look() == nil)
-        try await save(45, minutesAgo: 14)
-        #expect(isNear(await look(), minutesAgo: 14))
-        try await save(45, minutesAgo: 3)
-        #expect(isNear(await look(), minutesAgo: 3))
+        try await save(45, minutesAgo: 88)
+        #expect(isNear(await look(), minutesAgo: 88))
+        // A meal planned for later, as after a moved time.
+        try await save(45, minutesAgo: -20)
+        #expect(isNear(await look(), minutesAgo: -20))
+        try await save(45, minutesAgo: 15)
+        #expect(isNear(await look(), minutesAgo: 15))
         // Nothing else in the sheet changes.
         #expect(state.carbs == 45)
         #expect(state.amount == 0)
@@ -558,6 +598,17 @@ import Testing
         try await press()
         #expect(state.showDeterminationFailureAlert)
         #expect(state.determinationFailureMessage.contains("45 g"))
+        // The sheet stays, else it would take the error away.
+        #expect(state.router.mainModalScreen.value != nil)
+    }
+
+    @Test("Stale glucose without an error of ours closes the sheet as before") func staleGlucoseCloses() async throws {
+        state.glucoseFromPersistence = []
+        state.amount = 1
+        try await press()
+        #expect(aps.boluses == [1])
+        #expect(state.determinationFailureMessage == "Glucose data is stale")
+        #expect(state.router.mainModalScreen.value == nil)
     }
 
     @Test("Refused bolus: stays") func refused() async throws {
@@ -592,8 +643,10 @@ import Testing
         #expect(state.determinationFailureMessage.contains("45 g"))
     }
 
-    @Test("Authentication cancelled: no word about carbs that are not ours or not stored", arguments: [true, false])
-    func notUnlockedWithoutNote(ours: Bool) async throws {
+    @Test(
+        "Authentication cancelled: no word about carbs that are not ours or not stored",
+        arguments: [true, false]
+    )  func notUnlockedWithoutNote(ours: Bool) async throws {
         let other = try await CoreDataStack.createForTests()
         state.unlockmanager = FakeUnlock(fails: true)
         state.amount = 1

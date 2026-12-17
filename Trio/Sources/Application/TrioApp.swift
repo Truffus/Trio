@@ -540,10 +540,16 @@ extension Notification.Name {
             while waitingPrefill.next(now: Date()) != nil {
                 // A closing alert or sheet still counts as presented for a moment.
                 try? await Task.sleep(for: .seconds(1))
-                guard let next = waitingPrefill.next(now: Date()), prefillAction(for: next) != .wait,
-                      let url = waitingPrefill.take(now: Date())
-                else { continue }
-                handleURL(url)
+                let appIsActive = UIApplication.shared.applicationState == .active
+                switch waitingPrefill.step(now: Date(), appIsActive: appIsActive, action: prefillAction) {
+                case .use:
+                    if let url = waitingPrefill.take(now: Date()) { handleURL(url) }
+                case .end,
+                     .wait: break
+                }
+            }
+            if let dropped = waitingPrefill.dropExpired(now: Date()) {
+                debug(.default, "Carb prefill URL dropped, it waited too long: \(dropped)")
             }
         }
     }
@@ -559,7 +565,7 @@ extension Notification.Name {
         // fails closed (the URL only waits).
         let otherSheetPresented = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
-            .flatMap { $0.windows }
+            .flatMap(\.windows)
             .contains { $0.rootViewController?.presentedViewController != nil }
         return Treatments.CarbPrefill.action(
             for: url,
